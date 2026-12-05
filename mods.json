@@ -184,6 +184,14 @@
         "mod_filename_base": "bauiv1x"
     },
     {
+        "mod_name": "BetterBRP v1.0.0 - See Everything",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
+        "mod_description": "A more complete replay saver.\nAppends to saved BRP files:\n- Chat messages\n- Spaz analog movements\n- Spaz key presses",
+        "api_version": 9,
+        "mod_filename_base": "better_brp"
+    },
+    {
         "mod_name": "BitBox",
         "mod_fancy_name": "Bored me brings bits to the game",
         "mod_version": "1.0",
