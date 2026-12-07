@@ -336,10 +336,10 @@
         "mod_filename_base": "finder"
     },
     {
-        "mod_name": "Flashback",
-        "mod_fancy_name": "Let's see that again (Time-Accurate Edition)",
-        "mod_version": "1.1",
-        "mod_description": "Record what happens, and see it happen again.\nPlays recordings by creating passthrough ghosts that try to imitate what happened.\nNow with accurate timing for node spawning, despawning, and attribute changes!",
+        "mod_name": "Flashback v0.5.0",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
+        "mod_description": "Pause menu -> \"Flashback\" opens a window: pick how many seconds behind the\ntail of __lastReplay.brp you want, then either play it in a scene viewer\n(locked to the recorded scene steps, kept honest by the recorded dynamics\ncorrections, everything before the cut fast-forwarded) or Export BRP: a\nstandalone replay of just that stretch (only the scene state alive at the\ncut plus the tail) written to the replays folder.\n\nKnown limits: python cannot set body velocity/rotation, so corrections are\napproximated with spaz stands; the viewer steps at a fixed rate, so slow\nmotion (epic mode) is reported in the status line but not slowed down.",
         "api_version": 9,
         "mod_filename_base": "flashback"
     },
