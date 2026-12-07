@@ -38,12 +38,12 @@ plugman = dict(
 from bisect import bisect_left
 from collections import Counter
 from logging import exception
-from math import atan2, degrees, sqrt
+from math import asin, atan2, cos, degrees, radians, sin, sqrt, tan
 from os import remove
 from os.path import basename, exists, getsize, join
 from random import random
 from struct import pack as spack, unpack_from
-from time import strftime
+from time import monotonic, strftime
 from threading import Event, Thread
 
 from _babase import get_asset_package_bucket_paths
@@ -121,8 +121,6 @@ SKIP = object()
 
 HOV = False
 
-# Texture-button excess x size workaround (from byBordd movi.py, magic_right):
-# shrink the x size, then shift right by half the removed width to stay centred.
 BTNK = 0.925
 
 
@@ -760,8 +758,6 @@ def frame(b):
 KEEP = {2, 3, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 55, 56, 57, 58, 59, 61, 62, 69, 70}
 
 
-# Scene-scoped resources: add op -> kind, remove op -> kind. Every add
-# carries (scene id, resource id), and the resource dies with its scene.
 RADD = {8: 8, 61: 61, 69: 69, 11: 11, 56: 11, 13: 13, 57: 13, 15: 15,
         58: 15, 17: 17, 59: 17}
 RREM = {9: 8, 62: 61, 70: 69, 12: 11, 14: 13, 16: 15, 18: 17}
@@ -774,8 +770,6 @@ def refs(a):
 
 
 def xport(src, out, ms, size=None, cancel=None):
-    # The game keeps appending to __lastReplay.brp while we run, so read only
-    # the first `size` bytes: exactly what the scan (and so the preview) saw.
     with open(src, 'rb') as f:
         d = f.read(size) if size else f.read()
     p = header(d)[2]
@@ -803,10 +797,6 @@ def xport(src, out, ms, size=None, cancel=None):
         else:
             its.append((2, bytes(r), raw, None, t < ms))
     cut = next((i for i, x in enumerate(its) if not x[4]), len(its))
-    # Node ids are reused by the engine, so liveness is tracked per node
-    # *instance* (id + creation order), not per id. Otherwise commands that
-    # belonged to an earlier, already-removed node with the same id would
-    # be exported and replayed onto the node that took the id over.
     cur = {}
     scur = {}
     nscene = {}
@@ -860,8 +850,6 @@ def xport(src, out, ms, size=None, cancel=None):
                     last[n] = i
             except Exception:
                 pass
-    # Scenes are removed without per-node removals, so a node is only alive
-    # if its scene is too; everything tied to a dead scene is dropped.
     alive_sc = set(scur.values())
     liveset = set(alive_sc)
     liveset.update(n for n in cur.values() if nscene.get(n) in alive_sc)
@@ -1013,6 +1001,11 @@ class Player:
         s.resyncs = 0
         s.terr = Counter()
         s.cam = None
+        s.man = False
+        s.auto = None
+        s.ctimer = None
+        s.cp = s.ct = s.gp = s.gt = None
+        s.pr = None
         s.camera(None)
 
 
@@ -1049,7 +1042,24 @@ class Player:
 
     def stop(s):
         s.timer = None
+        s.ctimer = None
         s.done = True
+
+    def calm(s):
+        with s.v.context:
+            for i, n in list(s.nodes.items()):
+                try:
+                    if NT[s.types[i]][0] != 'spaz' or not n.exists():
+                        continue
+                    n.move_left_right = 0.0
+                    n.move_up_down = 0.0
+                    n.run = 0.0
+                    for a in ('jump_pressed', 'punch_pressed', 'bomb_pressed',
+                              'pickup_pressed', 'fly_pressed',
+                              'hold_position_pressed'):
+                        setattr(n, a, False)
+                except Exception as e:
+                    s.err('calm', e)
 
     def tick(s):
         if s.done:
@@ -1171,7 +1181,6 @@ class Player:
                 s.terr['with collision'] += 1
             else:
                 s.terr['NO collision mesh'] += 1
-                s.err('terrain created without collision_mesh')
         if name == 'globals' and 'area_of_interest_bounds' in attrs:
             s.camera(attrs['area_of_interest_bounds'])
         return n
@@ -1185,10 +1194,6 @@ class Player:
         s.fc.pop(i, None)
         s.skip.discard(i)
         s.types.pop(i, None)
-        # Node ids get reused by the engine. Anything queued during the
-        # fast-forward for this id belongs to the node that just died, so
-        # drop it, or it would be replayed onto whatever node (of whatever
-        # type) takes the id next and resolve to the wrong attrs.
         if s.cq:
             s.cq = [c for c in s.cq if c[0] != i and c[2] != i]
         if s.fq:
@@ -1477,6 +1482,9 @@ class Player:
         return f
 
 
+    FOV = 40.0
+    ASP = 528.0 / 297.0
+
     def camera(s, b):
         if b is None or len(b) != 6:
             b = (-6.0, -3.0, -6.0, 6.0, 10.0, 6.0)
@@ -1485,17 +1493,142 @@ class Player:
         cy = (b[1] + b[4]) / 2
         cz = (b[2] + b[5]) / 2
         span = max(b[3] - b[0], b[5] - b[2], 6.0)
+        s.auto = ((cx, cy + span * 0.8, cz + span * 1.1), (cx, cy * 0.4, cz))
+        if not s.man:
+            s.put(*s.auto)
+
+    def put(s, pos, tgt):
         try:
             s.v.set_camera(
-                position=(cx, cy + span * 0.8, cz + span * 1.1),
-                target=(cx, cy * 0.4, cz),
-                field_of_view=40.0,
+                position=tuple(pos),
+                target=tuple(tgt),
+                field_of_view=s.FOV,
                 near_clip=0.5,
                 far_clip=400.0,
                 min_horizontal_field_of_view=20.0,
             )
         except Exception as e:
             s.err('set_camera', e)
+
+
+    def cstart(s):
+        if s.man or s.auto is None:
+            return
+        s.man = True
+        s.cp, s.ct = list(s.auto[0]), list(s.auto[1])
+        s.gp, s.gt = list(s.cp), list(s.ct)
+        s.ctimer = AppTimer(1 / 60, s.cstep, repeat=True)
+
+    def creset(s):
+        s.man = False
+        s.ctimer = None
+        if s.auto:
+            s.put(*s.auto)
+
+    LONG = 0.5
+
+    on_long = None
+
+    def hold_check(s):
+        pr = s.pr
+        if not pr or pr['drag'] or pr['lp']:
+            return
+        if monotonic() - pr['t'] <= s.LONG:
+            return
+        pr['lp'] = True
+        s.fly(pr, True)
+        cb = s.on_long
+        if cb is not None:
+            try:
+                cb()
+            except Exception as e:
+                s.err('on_long', e)
+
+    def cstep(s):
+        if not s.man:
+            return
+        s.hold_check()
+        k = 0.18
+        moved = False
+        for cur, goal in ((s.cp, s.gp), (s.ct, s.gt)):
+            for i in range(3):
+                d = goal[i] - cur[i]
+                if abs(d) > 1e-4:
+                    cur[i] += d * k
+                    moved = True
+        if moved:
+            s.put(s.cp, s.ct)
+
+    @staticmethod
+    def _n(v):
+        l = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
+        return [v[0] / l, v[1] / l, v[2] / l]
+
+    def ray(s, x, y):
+        p, t = s.cp, s.ct
+        f = s._n([t[0] - p[0], t[1] - p[1], t[2] - p[2]])
+        r = s._n([-f[2], 0.0, f[0]])
+        u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2],
+             r[0] * f[1] - r[1] * f[0]]
+        th = tan(radians(s.FOV) / 2)
+        nx = (x - 0.5) * 2 * th * s.ASP
+        ny = (y - 0.5) * 2 * th
+        return s._n([f[i] + r[i] * nx + u[i] * ny for i in range(3)])
+
+    def press(s, x, y):
+        s.cstart()
+        if not s.man:
+            return
+        d = [s.gt[i] - s.gp[i] for i in range(3)]
+        dist = sqrt(sum(c * c for c in d)) or 1.0
+        s.pr = {
+            'x': x, 'y': y, 't': monotonic(), 'drag': False, 'lp': False,
+            'dist': dist,
+            'yaw': atan2(d[0], d[2]), 'pitch': asin(max(-1.0, min(1.0, d[1] / dist))),
+        }
+
+    def drag(s, x, y):
+        pr = s.pr
+        if not pr or pr['lp']:
+            return
+        dx, dy = x - pr['x'], y - pr['y']
+        if not pr['drag']:
+            if dx * dx + dy * dy < 0.0004:
+                return
+            pr['drag'] = True
+        hf = 2 * atan2(tan(radians(s.FOV) / 2) * s.ASP, 1.0)
+        vf = radians(s.FOV)
+        yaw = pr['yaw'] + dx * hf
+        pitch = max(-1.4, min(1.4, pr['pitch'] - dy * vf))
+        d = pr['dist']
+        s.gt = [
+            s.gp[0] + d * sin(yaw) * cos(pitch),
+            s.gp[1] + d * sin(pitch),
+            s.gp[2] + d * cos(yaw) * cos(pitch),
+        ]
+
+    def release(s):
+        pr, s.pr = s.pr, None
+        if not pr or pr['drag'] or pr['lp']:
+            return
+        s.fly(pr, False)
+
+    def fly(s, pr, back):
+        d = s.ray(pr['x'], pr['y'])
+        p = s.cp
+        gy = s.ct[1]
+        if d[1] < -1e-3 and p[1] > gy:
+            k = (gy - p[1]) / d[1]
+        else:
+            k = sqrt(sum((s.ct[i] - p[i]) ** 2 for i in range(3)))
+        b = s.cam or (-6.0, -3.0, -6.0, 6.0, 10.0, 6.0)
+        c = ((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
+        span = max(b[3] - b[0], b[5] - b[2], 6.0)
+        dc = sqrt(sum((p[i] - c[i]) ** 2 for i in range(3)))
+        f = min(1.0, max(0.05, dc / (span * 1.36)))
+        mv = [d[i] * k * 0.175 * f * (-1 if back else 1) for i in range(3)]
+        s.gp = [s.gp[i] + mv[i] for i in range(3)]
+        s.gt = [s.gt[i] + mv[i] for i in range(3)]
 
 
 class Widget:
@@ -1707,7 +1840,6 @@ class TextBox(Widget):
         self.poll_timer = AppTimer(1 / 60, self.poll, repeat=True)
 
     def paint(self):
-        # Everything fade-dependent is (re)applied here, scaled by self.fv.
         f = self.fv
         imagewidget(edit=self.border, opacity=f)
         imagewidget(edit=self.bg, opacity=f)
@@ -1871,7 +2003,6 @@ class Dialog(Widget):
         self.ain()
 
     def mkbtns(self, alab, acall, clab, ccall, elab, ecall):
-        # (Re)build the bottom button row; also used to swap buttons later.
         for b in (self.cbtn, self.act, self.ebtn):
             if b is not None and b.exists():
                 b.delete()
@@ -2025,7 +2156,6 @@ class Bar(Widget):
         ]
 
     def draw(self, lay, value):
-        # Hidden by size (not opacity) so fading stays in control of opacity.
         h = self.chunk[1]
         if value <= 0.0:
             for w in lay:
@@ -2053,6 +2183,7 @@ class Vwr(Base):
     def __init__(s, clip, secs):
         s.sv = SceneViewer(256, 256)
         s.player = Player(s.sv, clip, secs)
+        s.player.on_long = s.ring_up
         s.player.start()
 
     @property
@@ -2060,8 +2191,99 @@ class Vwr(Base):
         return s.sv.source
 
     def shutdown(s):
+        s.ring_kill()
         s.player.stop()
         s.sv.shutdown()
+
+    RING = 44.0
+    RT = 0.18
+
+    rg = None
+    rt = None
+
+    def ring_down(s, x, y):
+        c = (VX + min(max(x, 0.0), 1.0) * VW, VY + min(max(y, 0.0), 1.0) * VH)
+        r = s.rg
+        if r is None:
+            s.rg = {'c': list(c), 'g': c, 'a': 0.0, 'd': 1, 'w': None}
+        else:
+            r['g'] = c
+            r['d'] = 1
+        if s.rt is None:
+            s.rt = AppTimer(1 / 60, s.ring_step, repeat=True)
+
+    def ring_move(s, x, y):
+        r = s.rg
+        if r is not None and r['d'] > 0:
+            r['g'] = (VX + min(max(x, 0.0), 1.0) * VW,
+                      VY + min(max(y, 0.0), 1.0) * VH)
+
+    def ring_up(s):
+        if s.rg is not None:
+            s.rg['d'] = -1
+
+    def ring_kill(s):
+        s.rt = None
+        r, s.rg = s.rg, None
+        w = r and r['w']
+        if w is not None and w.exists():
+            w.delete()
+
+    def ring_step(s):
+        r = s.rg
+        if r is None or flashing():
+            s.ring_kill()
+            return
+        r['a'] = min(1.0, max(0.0, r['a'] + r['d'] / 60.0 / s.RT))
+        if r['d'] < 0 and r['a'] <= 0.0:
+            s.ring_kill()
+            return
+        c, g = r['c'], r['g']
+        c[0] += (g[0] - c[0]) * 0.35
+        c[1] += (g[1] - c[1]) * 0.35
+        e = 1.0 - (1.0 - r['a']) ** 3
+        sz = s.RING * (1.3 - 0.3 * e)
+        pos = (c[0] - sz / 2, c[1] - sz / 2)
+        w = r['w']
+        if w is not None and w.exists():
+            imagewidget(edit=w, position=pos, size=(sz, sz), opacity=0.9 * e)
+        elif St.root is not None and St.root.exists():
+            r['w'] = imagewidget(
+                parent=St.root,
+                texture=gettexture('circleOutline'),
+                position=pos,
+                size=(sz, sz),
+                color=(1.0, 1.0, 1.0),
+                opacity=0.9 * e,
+            )
+
+    def wants_presses(s):
+        return True
+
+    def handle_press(s, x, y):
+        if flashing():
+            return
+        try:
+            s.ring_down(x, y)
+        except Exception:
+            exception('ring')
+        s.player.press(x, y)
+
+    def handle_drag(s, x, y):
+        if flashing():
+            return
+        s.ring_move(x, y)
+        s.player.drag(x, y)
+
+    def handle_release(s):
+        if flashing():
+            return
+        s.ring_up()
+        s.player.release()
+
+
+def flashing():
+    return St.pic is None or not St.pic.exists() or St.over
 
 
 class St:
@@ -2091,6 +2313,10 @@ class St:
     xev = None
     xrun = False
     zoom = 1.0
+    btn = None
+    stopic = None
+    playing = False
+    fin = False
 
 
 def tyid():
@@ -2142,6 +2368,8 @@ def drop():
         St.pic.delete()
     St.pic = None
     St.over = False
+    St.fin = False
+    St.playing = False
     St.wait = 0
     if St.bar is not None and St.bar.exists():
         St.bar.setval(0.0)
@@ -2154,7 +2382,6 @@ def shut(*_):
     x = St.xdlg
     if x is not None and not x.going:
         x.dismiss()
-    # The scene view can't fade: delete it right now, before any fading.
     if St.pic is not None and St.pic.exists():
         St.pic.delete()
     St.pic = None
@@ -2163,8 +2390,13 @@ def shut(*_):
     St.snow = None
     St.scant = None
     St.root = St.status = St.step = St.bar = St.tlab = None
+    St.btn = St.stopic = None
+    St.playing = St.fin = False
     if d is not None and not d.going:
         d.dismiss()
+
+
+HINT = 'Drag to look around, tap to fly toward a spot, long press to fly back.'
 
 
 def say(text):
@@ -2172,13 +2404,40 @@ def say(text):
         textwidget(edit=St.status, text=text)
 
 
-def over():
+def setbtn(on):
+    b = St.btn
+    if b is not None and b.exists():
+        buttonwidget(edit=b, label='' if on else SpecialChar.PLAY_BUTTON.value)
+    q = St.stopic
+    if q is not None and q.exists():
+        imagewidget(edit=q, opacity=1.0 if on else 0.0)
+        if St.dlg is not None:
+            St.dlg.rebase(q, 1.0 if on else 0.0)
+
+
+def over(msg='Finished. Press play to watch it again.'):
     St.over = True
+    St.playing = False
+    setbtn(False)
     if St.pic is not None and St.pic.exists():
         imagewidget(edit=St.pic, opacity=0.0)
     St.bar.setval(1.0)
     St.snow = AppTimer(1 / 30, snow, repeat=True)
-    say('Finished. Press play to watch it again.')
+    say(msg)
+
+
+def halt():
+    if St.player is not None:
+        St.player.stop()
+    St.bar.setval(min(1.0, (St.player.sd / max(1, St.player.np)) if St.player else 0.0))
+    over('Stopped. Press play to watch it again.')
+
+
+def toggle():
+    if St.playing:
+        halt()
+    else:
+        go()
 
 
 def poll():
@@ -2186,17 +2445,22 @@ def poll():
         St.timer = None
         return
     p = St.player
-    if p is None or St.over:
+    if p is None or St.over or St.fin:
         return
     a, b = p.status().split('\n')
     e = p.tope(1)
-    say(f'{St.note or a}\n{e[0] if e else b}')
+    say(f'{St.note or HINT}\n{e[0] if e else b}')
     St.bar.setval(min(1.0, p.sd / max(1, p.np)))
     textwidget(edit=St.tlab, text=f'{clk(p.sd * 8)} / {clk(p.np * 8)}')
     if p.done:
+        if St.wait == 0:
+            p.calm()
         St.wait += 1
         if St.wait > 5:
-            over()
+            St.fin = True
+            St.bar.setval(1.0)
+            textwidget(edit=St.tlab, text=f'{clk(p.np * 8)} / {clk(p.np * 8)}')
+            say('Playback finished.')
 
 
 def scanpoll():
@@ -2284,7 +2548,6 @@ def xgo(secs, default):
 
 
 def xgone():
-    # Export window closing (Cancel, X, or main window closed).
     if St.xrun and St.xev is not None:
         St.xev.set()
         say('export cancelled')
@@ -2328,7 +2591,6 @@ def xfin(tok, ev, r):
 
 
 def watch(name):
-    # Open the Watch window with the exported replay selected.
     xd = St.xdlg
 
     def fail(msg):
@@ -2343,8 +2605,6 @@ def watch(name):
         if mw is not None:
             win = mw.main_window_replace(lambda: WatchWindow())
         else:
-            # The pause menu closes itself when a custom entry is pressed,
-            # so usually there is no main window: make Watch the top-level.
             win = WatchWindow(transition='in_scale')
             ui.set_main_window(
                 win,
@@ -2441,7 +2701,8 @@ def opn(*_):
         dlg.ftxt(position=(372, y + 22), size=(0, 0), text='seconds', h_align='left', v_align='center', maxwidth=120, scale=0.9, color=ink)
         tv(dlg)
         St.snow = AppTimer(1 / 30, snow, repeat=True)
-        dlg.fbtn(texture=gettexture('white'), color=(0.0, 0.0, 0.0), textcolor=(1, 1, 1, 1), enable_sound=False, size=(28, 28), position=(16, 60), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=go)
+        St.btn = dlg.fbtn(texture=gettexture('white'), color=(0.0, 0.0, 0.0), textcolor=(1, 1, 1, 1), enable_sound=False, size=(28, 28), position=(16, 60), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle)
+        St.stopic = dlg.fimg(texture=gettexture('white'), position=(25, 69), size=(10, 10), color=(1, 1, 1), opacity=0.0)
         St.bar = Bar(parent=dlg.root, position=(52, 64), size=(WW - 160, 20), color=(0.0, 0.47, 0.84))
         dlg.kids.append(St.bar)
         St.tlab = dlg.ftxt(position=(WW - 16, 74), size=(0, 0), text='0:00 / 0:00', h_align='right', v_align='center', maxwidth=84, scale=0.7, color=ink)
@@ -2481,7 +2742,7 @@ def fin(tok, res):
     St.step.hi = top
     St.secs = min(St.secs, top)
     St.step.setval(St.secs)
-    say(f'{top}s of replay found. Choose how many seconds to replay, then press play or Export BRP.')
+    say(f'{top}s of replay found. Press play to watch it.')
 
 
 def show(clip, secs, tok):
@@ -2499,7 +2760,7 @@ def show(clip, secs, tok):
             position=(VX, VY),
             size=(VW, VH),
             depiction_key=KEY,
-            depiction_take_input=False,
+            depiction_take_input=True,
             depiction_small_placeholder=True,
             depiction_overlay=True,
             depiction_backing_color=(0.04, 0.04, 0.06, 1.0),
@@ -2508,6 +2769,9 @@ def show(clip, secs, tok):
             ),
         )
         St.timer = AppTimer(0.1, poll, repeat=True)
+        St.playing = True
+        St.fin = False
+        setbtn(True)
     except Exception as e:
         exception('x')
         say(f'Failed: {type(e).__name__}: {e}')
