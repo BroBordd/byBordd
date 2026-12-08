@@ -60,6 +60,7 @@ from bauiv1 import (
     gettexture, imagewidget, screenmessage, textwidget,
 )
 from bauiv1lib.ingamemenu import InGameMenuWindow
+from bauiv1 import _commonassets
 from efro.dataclassio import dataclass_from_json, dataclass_to_json
 
 MAXB = 96 << 20
@@ -1352,6 +1353,11 @@ class Player:
         s.ctimer = None
         s.cp = s.ct = s.gp = s.gt = None
         s.pr = None
+        s.follow = None
+        s.fpos = None
+        s.padv = None
+        s.ltap = None
+        s.flashed = set()
         s.camera(None)
 
 
@@ -1963,6 +1969,46 @@ class Player:
         s.gp, s.gt = list(s.cp), list(s.ct)
         s.ctimer = AppTimer(1 / 60, s.cstep, repeat=True)
 
+    def camsave(s):
+        """Camera state to carry over a seek (None if never moved by hand)."""
+        if not s.man or s.cp is None:
+            return None
+        return {
+            'cp': list(s.cp), 'ct': list(s.ct),
+            'gp': list(s.gp), 'gt': list(s.gt),
+            'follow': s.follow,
+            'fpos': tuple(s.fpos) if s.fpos is not None else None,
+        }
+
+    def camrestore(s, st):
+        if not st:
+            return
+        s.man = True
+        s.cp, s.ct = list(st['cp']), list(st['ct'])
+        s.gp, s.gt = list(st['gp']), list(st['gt'])
+        i, fo = st['follow'], st['fpos']
+        if i is not None:
+            c = None
+            n = s.nodes.get(i)
+            try:
+                with s.v.context:
+                    if n is not None and not isinstance(n, Ovl) and n.exists():
+                        c = tuple(n.position_center)
+            except Exception:
+                c = None
+            if c is None or fo is None:
+                St.note = ''
+                notice('Stopped following (spaz not there).')
+            else:
+                dl = [c[k] - fo[k] for k in range(3)]
+                for v in (s.cp, s.ct, s.gp, s.gt):
+                    for k in range(3):
+                        v[k] += dl[k]
+                s.follow = i
+                s.fpos = c
+        s.ctimer = AppTimer(1 / 60, s.cstep, repeat=True)
+        s.put(s.cp, s.ct)
+
     LONG = 0.5
 
     on_long = None
@@ -1974,7 +2020,10 @@ class Player:
         if monotonic() - pr['t'] <= s.LONG:
             return
         pr['lp'] = True
-        s.fly(pr, True)
+        try:
+            s.long_press(pr)
+        except Exception as e:
+            s.err('long_press', e)
         cb = s.on_long
         if cb is not None:
             try:
@@ -1986,6 +2035,11 @@ class Player:
         if not s.man:
             return
         s.hold_check()
+        try:
+            s.padstep()
+            s.fstep()
+        except Exception as e:
+            s.err('cam move', e)
         k = 0.18
         moved = False
         for cur, goal in ((s.cp, s.gp), (s.ct, s.gt)):
@@ -2034,6 +2088,8 @@ class Player:
             if dx * dx + dy * dy < 0.0004:
                 return
             pr['drag'] = True
+            if s.follow is not None:
+                s.unfollow('Stopped following (camera moved).')
         hf = 2 * atan2(tan(radians(s.FOV) / 2) * s.ASP, 1.0)
         vf = radians(s.FOV)
         yaw = pr['yaw'] + dx * hf
@@ -2049,9 +2105,19 @@ class Player:
         pr, s.pr = s.pr, None
         if not pr or pr['drag'] or pr['lp']:
             return
-        s.fly(pr, False)
+        # A single tap does nothing; two quick taps jump to the spot.
+        now = monotonic()
+        lt = s.ltap
+        if (lt and now - lt['t'] < 0.45
+                and abs(lt['x'] - pr['x']) < 0.06
+                and abs(lt['y'] - pr['y']) < 0.06):
+            s.ltap = None
+            s.jump(pr)
+        else:
+            s.ltap = {'t': now, 'x': pr['x'], 'y': pr['y']}
 
-    def fly(s, pr, back):
+    def jump(s, pr):
+        """Double tap: a gentle hop toward the tapped spot."""
         d = s.ray(pr['x'], pr['y'])
         p = s.cp
         gy = s.ct[1]
@@ -2059,14 +2125,176 @@ class Player:
             k = (gy - p[1]) / d[1]
         else:
             k = sqrt(sum((s.ct[i] - p[i]) ** 2 for i in range(3)))
+        # Same stride as the old single-tap fly, easing off as we get
+        # close to the scene's center.
         b = s.cam or (-6.0, -3.0, -6.0, 6.0, 10.0, 6.0)
         c = ((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
         span = max(b[3] - b[0], b[5] - b[2], 6.0)
         dc = sqrt(sum((p[i] - c[i]) ** 2 for i in range(3)))
         f = min(1.0, max(0.05, dc / (span * 1.36)))
-        mv = [d[i] * k * 0.175 * f * (-1 if back else 1) for i in range(3)]
+        mv = [d[i] * k * 0.175 * f for i in range(3)]
         s.gp = [s.gp[i] + mv[i] for i in range(3)]
         s.gt = [s.gt[i] + mv[i] for i in range(3)]
+        if s.follow is not None:
+            s.unfollow('Stopped following (jumped).')
+
+    # -- Analog (stick value comes from the viewer) -------------------
+
+    def padstep(s):
+        v = s.padv
+        if not v or v[0] * v[0] + v[1] * v[1] < 1e-4:
+            return
+        f = s._n([s.gt[i] - s.gp[i] for i in range(3)])
+        r = s._n([-f[2], 0.0, f[0]])
+        b = s.cam or (-6.0, -3.0, -6.0, 6.0, 10.0, 6.0)
+        span = max(b[3] - b[0], b[5] - b[2], 6.0)
+        k = max(6.0, span * 0.7) / 60.0
+        mv = [(f[i] * v[1] + r[i] * v[0]) * k for i in range(3)]
+        lo = (b[0] - span * 2, b[1] - span * 0.5, b[2] - span * 2)
+        hi = (b[3] + span * 2, b[4] + span * 3, b[5] + span * 2)
+        new = [min(max(s.gp[i] + mv[i], lo[i]), hi[i]) for i in range(3)]
+        if s.follow is not None:
+            # Following: only the camera position moves, the target stays
+            # locked on the spaz. Don't fly through the target.
+            dn = [new[i] - s.gt[i] for i in range(3)]
+            dl = sqrt(dn[0] * dn[0] + dn[1] * dn[1] + dn[2] * dn[2])
+            if dl < 1.5:
+                if dl < 1e-6:
+                    return
+                new = [s.gt[i] + dn[i] / dl * 1.5 for i in range(3)]
+            s.gp = new
+            return
+        got = [new[i] - s.gp[i] for i in range(3)]
+        s.gp = new
+        s.gt = [s.gt[i] + got[i] for i in range(3)]
+
+    # -- Spaz picking, following, flashing ----------------------------
+
+    def spaz_at(s, x, y):
+        """Id of the spaz under a screen point, or None."""
+        d = s.ray(x, y)
+        p = s.cp
+        best, bt = None, 1e9
+        with s.v.context:
+            for i, n in list(s.nodes.items()):
+                ty = s.types.get(i)
+                if ty is None or NT[ty][0] != 'spaz' or isinstance(n, Ovl):
+                    continue
+                try:
+                    if not n.exists():
+                        continue
+                    c = n.position_center
+                except Exception:
+                    continue
+                for dy in (0.45, 0.0, -0.4):
+                    v = (c[0] - p[0], c[1] + dy - p[1], c[2] - p[2])
+                    t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2]
+                    if t <= 0.0 or t >= bt:
+                        continue
+                    o = [v[j] - d[j] * t for j in range(3)]
+                    off = sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2])
+                    # Roughly a fixed size on screen, never smaller than a spaz.
+                    if off < max(0.62, 0.045 * t):
+                        best, bt = i, t
+        return best
+
+    def long_press(s, pr):
+        i = s.spaz_at(pr['x'], pr['y'])
+        if i is None:
+            if s.follow is not None:
+                s.unfollow('Stopped following.')
+            return
+        s.start_follow(i)
+
+    def start_follow(s, i):
+        n = s.nodes.get(i)
+        name = ''
+        with s.v.context:
+            c = tuple(n.position_center)
+            try:
+                name = str(n.name or '')
+            except Exception:
+                pass
+        # Keep the camera's distance and heading, but put the spaz in the
+        # middle; from here both position and target ride along with it.
+        d = [s.gt[k] - s.gp[k] for k in range(3)]
+        s.gt = list(c)
+        s.gp = [c[k] - d[k] for k in range(3)]
+        s.follow = i
+        s.fpos = c
+        s.flash(i)
+        try:
+            _commonassets.audio.gun_cocking.get().play()
+        except Exception:
+            try:
+                getsound('gunCocking').play()
+            except Exception:
+                pass
+        St.note = f'Now following {name or "that spaz"}'
+        notice(St.note)
+
+    def unfollow(s, msg=''):
+        s.follow = s.fpos = None
+        if St.note.startswith('Now following'):
+            St.note = ''
+        notice(msg or 'Stopped following.')
+
+    def fstep(s):
+        i = s.follow
+        if i is None:
+            return
+        try:
+            n = s.nodes.get(i)
+            with s.v.context:
+                if n is None or isinstance(n, Ovl) or not n.exists():
+                    raise ValueError('gone')
+                c = tuple(n.position_center)
+        except Exception:
+            s.unfollow('Lost the spaz.')
+            return
+        f = s.fpos
+        dl = [c[k] - f[k] for k in range(3)]
+        s.gp = [s.gp[k] + dl[k] for k in range(3)]
+        s.gt = [s.gt[k] + dl[k] for k in range(3)]
+        s.fpos = c
+
+    def flash(s, i):
+        """Blink a spaz white a few times."""
+        n = s.nodes.get(i)
+        if n is None or i in s.flashed:
+            return
+        try:
+            with s.v.context:
+                orig = (tuple(n.color), tuple(n.highlight),
+                        n.use_spaz_def_color, n.use_spaz_def_highlight)
+        except Exception as e:
+            s.err('flash read', e)
+            return
+        s.flashed.add(i)
+
+        def put(on, last=False):
+            nn = s.nodes.get(i)
+            try:
+                if nn is not None and nn.exists():
+                    with s.v.context:
+                        if on:
+                            nn.use_spaz_def_color = False
+                            nn.use_spaz_def_highlight = False
+                            nn.color = (2.0, 2.0, 2.0)
+                            nn.highlight = (2.0, 2.0, 2.0)
+                        else:
+                            nn.use_spaz_def_color = orig[2]
+                            nn.use_spaz_def_highlight = orig[3]
+                            nn.color = orig[0]
+                            nn.highlight = orig[1]
+            except Exception as e:
+                s.err('flash', e)
+            if last:
+                s.flashed.discard(i)
+
+        for j in range(4):
+            apptimer(0.12 * (2 * j), lambda: put(True))
+            apptimer(0.12 * (2 * j + 1), lambda l=(j == 3): put(False, l))
 
 
 class Widget:
@@ -2911,13 +3139,18 @@ BH = 36
 WW, HH = 560, 577
 VX, VY, VW, VH = 16, 90, 528, 297 + BH
 
+# Analog: sized like the vanilla joystick (base D, thumb D/2, travel 0.3 D).
+PAD_D = 84.0
+PAD_C = (VX + 18 + PAD_D / 2, VY + BH + 14 + PAD_D / 2)
+PAD_TRAVEL = 0.3 * PAD_D
+
 
 class Vwr(Base):
     def __init__(s, clip, secs, seek=0):
         s.sv = SceneViewer(256, 256)
         s.scrub = None
         s.player = Player(s.sv, clip, secs, seek)
-        s.player.on_long = s.ring_up
+        s.player.on_long = s.ring_long
         s.player.start()
 
     @property
@@ -2926,6 +3159,14 @@ class Vwr(Base):
 
     def shutdown(s):
         s.ring_kill()
+        s.pad = None
+        for w in (s.pad_base, s.pad_thumb):
+            try:
+                if w is not None and w.exists():
+                    w.delete()
+            except Exception:
+                pass
+        s.pad_base = s.pad_thumb = None
         s.player.stop()
         s.sv.shutdown()
 
@@ -2934,15 +3175,80 @@ class Vwr(Base):
 
     rg = None
     rt = None
+    pad = None
+    pad_base = None
+    pad_thumb = None
+
+    # -- Analog -------------------------------------------------------
+
+    def pad_make(s):
+        """Draw the analog (vanilla joystick look) into the dialog."""
+        tex = gettexture('circle')
+        s.pad_base = imagewidget(
+            parent=St.root,
+            texture=tex,
+            position=(PAD_C[0] - PAD_D / 2, PAD_C[1] - PAD_D / 2),
+            size=(PAD_D, PAD_D),
+            color=(0.5, 0.3, 0.8),
+            opacity=0.35,
+        )
+        s.pad_thumb = imagewidget(
+            parent=St.root,
+            texture=tex,
+            position=(PAD_C[0] - PAD_D / 4, PAD_C[1] - PAD_D / 4),
+            size=(PAD_D / 2, PAD_D / 2),
+            color=(0.0, 0.0, 0.0),
+            opacity=0.35,
+        )
+
+    @staticmethod
+    def pad_hit(cx, cy):
+        return ((cx - PAD_C[0]) ** 2 + (cy - PAD_C[1]) ** 2) ** 0.5 <= PAD_D / 2 + 4.0
+
+    def pad_set(s, cx, cy):
+        sx = (cx - PAD_C[0]) / PAD_TRAVEL
+        sy = (cy - PAD_C[1]) / PAD_TRAVEL
+        n = (sx * sx + sy * sy) ** 0.5
+        if n > 1.0:
+            sx, sy = sx / n, sy / n
+        s.player.padv = (sx, sy)
+        s.pad_draw(sx, sy)
+
+    def pad_draw(s, sx, sy):
+        w = s.pad_thumb
+        if w is not None and w.exists():
+            r = PAD_D / 4
+            imagewidget(
+                edit=w,
+                position=(PAD_C[0] + sx * PAD_TRAVEL - r,
+                          PAD_C[1] + sy * PAD_TRAVEL - r),
+            )
+
+    def pad_end(s):
+        s.pad = None
+        s.player.padv = None
+        s.pad_draw(0.0, 0.0)
+
+    def pad_show(s, on):
+        if not on:
+            s.pad_end()
+        for w, o in ((s.pad_base, 0.35), (s.pad_thumb, 0.35)):
+            try:
+                if w is not None and w.exists():
+                    imagewidget(edit=w, opacity=o if on else 0.0)
+            except Exception:
+                pass
+
+    # -- Finger ring --------------------------------------------------
 
     def ring_down(s, x, y):
         c = (VX + min(max(x, 0.0), 1.0) * VW, VY + min(max(y, 0.0), 1.0) * VH)
         r = s.rg
         if r is None:
-            s.rg = {'c': list(c), 'g': c, 'a': 0.0, 'd': 1, 'w': None}
+            s.rg = {'c': list(c), 'g': c, 'a': 0.0, 'd': 1, 'w': None,
+                    's': 1.0, 'v': 0.0, 'spring': False}
         else:
-            r['g'] = c
-            r['d'] = 1
+            r.update(g=c, d=1, s=1.0, v=0.0, spring=False)
         if s.rt is None:
             s.rt = AppTimer(1 / 60, s.ring_step, repeat=True)
 
@@ -2955,6 +3261,12 @@ class Vwr(Base):
     def ring_up(s):
         if s.rg is not None:
             s.rg['d'] = -1
+
+    def ring_long(s):
+        """The long press completed: the ring jiggles back to full size."""
+        if s.rg is not None:
+            s.rg['spring'] = True
+            s.rg['v'] = 0.0
 
     def ring_kill(s):
         s.rt = None
@@ -2975,8 +3287,19 @@ class Vwr(Base):
         c, g = r['c'], r['g']
         c[0] += (g[0] - c[0]) * 0.35
         c[1] += (g[1] - c[1]) * 0.35
+        pr = s.player.pr
+        if r['spring']:
+            r['v'] = (r['v'] + (1.0 - r['s']) * 0.16) * 0.8
+            r['s'] += r['v']
+        elif r['d'] > 0 and pr and not pr['drag'] and not pr['lp']:
+            # Slowly shrink in while the long press builds up.
+            p = min(1.0, (monotonic() - pr['t']) / s.player.LONG)
+            e = p * p * (3.0 - 2.0 * p)
+            r['s'] += (1.0 - 0.45 * e - r['s']) * 0.35
+        else:
+            r['s'] += (1.0 - r['s']) * 0.25
         e = 1.0 - (1.0 - r['a']) ** 3
-        sz = s.RING * (1.3 - 0.3 * e)
+        sz = s.RING * r['s'] * (1.3 - 0.3 * e)
         pos = (c[0] - sz / 2, c[1] - sz / 2)
         w = r['w']
         if w is not None and w.exists():
@@ -3002,6 +3325,13 @@ class Vwr(Base):
             return
         if flashing():
             return
+        cx, cy = VX + x * VW, VY + y * VH
+        if s.pad_hit(cx, cy):
+            s.player.cstart()
+            if s.player.man:
+                s.pad = True
+                s.pad_set(cx, cy)
+                return
         try:
             s.ring_down(x, y)
         except Exception:
@@ -3012,6 +3342,9 @@ class Vwr(Base):
         if s.scrub is not None:
             s.scrub = x
             scrubto(x)
+            return
+        if s.pad:
+            s.pad_set(VX + x * VW, VY + y * VH)
             return
         if flashing():
             return
@@ -3025,6 +3358,9 @@ class Vwr(Base):
                 St.bar.hold = False
                 St.bar.tipoff()
             seekgo(scrubfrac(x))
+            return
+        if s.pad:
+            s.pad_end()
             return
         if flashing():
             return
@@ -3056,6 +3392,9 @@ class St:
     secs = 10
     path = None
     note = ''
+    evt = None
+    vwr = None
+    cam0 = None
     bar = None
     tlab = None
     sq = []
@@ -3118,6 +3457,7 @@ def drop():
     if St.player is not None:
         St.player.stop()
         St.player = None
+    St.vwr = None
     if St.vid:
         St.closing = True
         try:
@@ -3159,12 +3499,19 @@ def shut(*_):
         d.dismiss()
 
 
-HINT = 'Drag to look around, tap to fly toward a spot, long press to fly back.'
+HINT = 'Drag: look. Analog: fly. Long press a spaz: follow it (elsewhere: stop). Double tap: jump.'
 
 
-def say(text):
+def say(text=''):
+    # Line 1 is always the control hint; line 2 is the latest event notice.
     if St.status is not None and St.status.exists():
-        textwidget(edit=St.status, text=text)
+        textwidget(edit=St.status, text=f'{HINT}\n{text}')
+
+
+def notice(msg, secs=3.0):
+    """An event notice: shown on line 2 for a few seconds."""
+    St.evt = (msg, monotonic() + secs)
+    say(msg)
 
 
 def setbtn(on):
@@ -3233,7 +3580,8 @@ def seekgo(frac):
     if p is None or St.clip is None or St.root is None or not St.root.exists():
         return
     St.seekj = p.seekframe(frac)
-    say(f'{St.note or HINT}\nSeeking ...')
+    St.cam0 = p.camsave()
+    notice('Seeking ...', 1.0)
     apptimer(0.05, CallPartial(show, St.clip, St.secs, St.token))
 
 
@@ -3245,9 +3593,11 @@ def over(msg='Finished.'):
         imagewidget(edit=St.pic, opacity=0.0)
     if St.player is not None:
         St.player.oclear()
+    if St.vwr is not None:
+        St.vwr.pad_show(False)
     St.bar.setval(1.0)
     St.snow = AppTimer(1 / 30, snow, repeat=True)
-    say(f'{St.note or HINT}\n{msg}')
+    say(msg)
 
 
 def halt():
@@ -3273,7 +3623,11 @@ def poll():
         return
     a, b = p.status().split('\n')
     e = p.tope(1)
-    say(f'{St.note or HINT}\n{e[0] if e else b}')
+    ev = St.evt
+    if ev is not None and monotonic() < ev[1]:
+        say(ev[0])
+    else:
+        say(St.note or (e[0] if e else b))
     St.bar.setval(min(1.0, p.sd / max(1, p.np)))
     textwidget(edit=St.tlab, text=f'{clk(p.sd * 8)} / {clk(p.np * 8)}')
     if p.done:
@@ -3284,7 +3638,7 @@ def poll():
             St.fin = True
             St.bar.setval(1.0)
             textwidget(edit=St.tlab, text=f'{clk(p.np * 8)} / {clk(p.np * 8)}')
-            say(f'{St.note or HINT}\nPlayback finished.')
+            say('Playback finished.')
 
 
 def scanpoll():
@@ -3302,6 +3656,7 @@ def go():
         return
     St.secs = St.step.read()
     St.seekj = 0
+    St.cam0 = None
     say('Getting the scene ready ...')
     apptimer(0.1, CallPartial(show, St.clip, St.secs, St.token))
 
@@ -3537,6 +3892,8 @@ def opn(*_):
         St.over = False
         St.path = join(get_replays_dir(), '__lastReplay.brp')
         St.note = ''
+        St.evt = None
+        St.cam0 = None
         St.clip = None
         St.acts = []
         St.actidx = 0
@@ -3668,6 +4025,11 @@ def show(clip, secs, tok):
                 CharacterViewerDepiction(spaz=MARK)
             ),
         )
+        viewer.pad_make()
+        St.vwr = viewer
+        cs, St.cam0 = St.cam0, None
+        if cs:
+            viewer.player.camrestore(cs)
         ctl()
         viewer.player.golive()
         St.timer = AppTimer(0.1, poll, repeat=True)
