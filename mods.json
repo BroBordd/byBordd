@@ -336,10 +336,10 @@
         "mod_filename_base": "finder"
     },
     {
-        "mod_name": "Flashback v0.5.0",
+        "mod_name": "Flashback v1.0.0 - Clip That!",
         "mod_fancy_name": "N/A",
         "mod_version": "N/A",
-        "mod_description": "Pause menu -> \"Flashback\" opens a window: pick how many seconds behind the\ntail of __lastReplay.brp you want, then either play it in a scene viewer\n(locked to the recorded scene steps, kept honest by the recorded dynamics\ncorrections, everything before the cut fast-forwarded) or Export BRP: a\nstandalone replay of just that stretch (only the scene state alive at the\ncut plus the tail) written to the replays folder.\n\nKnown limits: python cannot set body velocity/rotation, so corrections are\napproximated with spaz stands; the viewer steps at a fixed rate, so slow\nmotion (epic mode) is reported in the status line but not slowed down.",
+        "mod_description": "Adds a button to pause menu to play or export clips from your last replay.",
         "api_version": 9,
         "mod_filename_base": "flashback"
     },

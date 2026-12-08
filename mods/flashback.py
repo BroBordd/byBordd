@@ -3,25 +3,15 @@
 # Bug? Feedback? Discord >> @BrotherBoard
 
 """
-Flashback v0.5.0
+Flashback v1.0.0 - Clip That!
 
-Pause menu -> "Flashback" opens a window: pick how many seconds behind the
-tail of __lastReplay.brp you want, then either play it in a scene viewer
-(locked to the recorded scene steps, kept honest by the recorded dynamics
-corrections, everything before the cut fast-forwarded) or Export BRP: a
-standalone replay of just that stretch (only the scene state alive at the
-cut plus the tail) written to the replays folder.
-
-Known limits: python cannot set body velocity/rotation, so corrections are
-approximated with spaz stands; the viewer steps at a fixed rate, so slow
-motion (epic mode) is reported in the status line but not slowed down.
+Adds a button to pause menu to play or export clips from your last replay.
 """
 
 plugman = dict(
     plugin_name="flashback",
     description=(
-        "Pause menu -> Flashback: play or export the last seconds of the "
-        "last replay."
+        "Adds a button to pause menu to play or export clips from your last replay."
     ),
     external_url="https://BroBordd.github.io/byBordd",
     authors=[
@@ -32,10 +22,11 @@ plugman = dict(
             "github": "BroBordd",
         },
     ],
-    version='0.5.0',
+    version='1.0.0',
 )
 
 from bisect import bisect_left
+from collections.abc import Callable
 from collections import Counter
 from logging import exception
 from math import asin, atan2, cos, degrees, radians, sin, sqrt, tan
@@ -46,11 +37,12 @@ from struct import pack as spack, unpack_from
 from time import monotonic, strftime
 from threading import Event, Thread
 
+import bauiv1 as bui
 from _babase import get_asset_package_bucket_paths
 from _bascenev1 import (
     apcollisionmeshget, apmeshget, apsoundget, aptextureget,
 )
-from babase import AppTimer, Plugin, app, apptimer, get_replays_dir, pushcall
+from babase import AppTimer, LangStr, Plugin, app, apptimer, get_replays_dir, pushcall
 from bacommon.depiction import (
     CharacterViewerDepiction, Depiction, DepictionTypeID,
 )
@@ -59,6 +51,8 @@ from bascenev1 import (
     newnode, time,
 )
 from bascenev1 import getsound as ssound, gettexture as stex
+from bauiv1 import apmeshget as uiapmesh, aptextureget as uiaptex
+from bauiv1 import getmesh as uimesh
 from bauiv1 import (
     CallPartial, SpecialChar, Viewer as Base, buttonwidget,
     columnwidget, containerwidget, get_special_widget, get_string_width,
@@ -119,14 +113,11 @@ SKT = {'null', 'sessionglobals', 'localdisplay', 'depictiondisplay', 'player'}
 SKIP = object()
 
 
-HOV = False
-
 BTNK = 0.925
 
 
 def bfit(x, w):
     return x + w * (1 - BTNK) / 2, w * BTNK
-OVT = {'image', 'text'}
 
 
 def tree():
@@ -666,9 +657,94 @@ class Clip:
         s.bad = 0
         s.partial = True
         s.size = 0
+        s.acts = []
+        s.act = None
 
 
-def rd(path, cap=MAXB, prog=None):
+class Act:
+    __slots__ = ('sid', 'off', 't0', 'dur', 'cur', 'nth')
+
+    def __init__(s, sid, off, t0, dur, cur, nth):
+        s.nth = nth
+        s.sid = sid
+        s.off = off
+        s.t0 = t0
+        s.dur = dur
+        s.cur = cur
+
+
+def sid_of(c):
+    try:
+        return Cur(c, 1).i()
+    except Exception:
+        return None
+
+
+def scan(d, p, prog=None):
+    total = max(1, len(d))
+    mark = [p]
+    prev = p
+    live = {}
+    count = Counter()
+    lives = []
+    fg = lad = None
+    t = 0
+    for s in records(d, p, mark):
+        st = prev
+        prev = mark[0]
+        if prog is not None:
+            prog[0] = 0.9 * mark[0] / total
+        try:
+            raw = decode(s)
+        except ValueError:
+            break
+        if not raw or raw[0] != 1:
+            continue
+        for c in cmds(raw):
+            o = c[0]
+            if o not in (0, 2, 3, 6, 65, 67):
+                continue
+            try:
+                r = Cur(c, 1)
+                if o == 0:
+                    t += r.i()
+                elif o == 65:
+                    r.i()
+                    t += r.i()
+                elif o == 67:
+                    pre = r.i()
+                    r.i()
+                    t += pre + r.i()
+                else:
+                    sid = r.i()
+                    if o == 2:
+                        count[sid] += 1
+                        lad = [sid, st, t, None, count[sid], False]
+                        live[sid] = lad
+                        lives.append(lad)
+                    elif o == 3:
+                        e = live.pop(sid, None)
+                        if e is not None:
+                            e[3] = t
+                    else:
+                        e = live.get(sid)
+                        if e is not None:
+                            e[5] = True
+                            fg = e
+            except Exception:
+                continue
+    f = fg if fg is not None else lad
+    out = []
+    for e in lives:
+        sid, off, t0, t1, nth, was = e
+        dur = (t1 if t1 is not None else t) - t0
+        if e is f or (was and dur >= 1000):
+            out.append(Act(sid, off, t0, dur, e is f, nth))
+    out.sort(key=lambda x: x.off)
+    return out
+
+
+def rd(path, cap=MAXB, prog=None, act=None, jump=True):
     with open(path, 'rb') as f:
         d = f.read(cap)
     clip = Clip()
@@ -677,11 +753,22 @@ def rd(path, cap=MAXB, prog=None):
     cur = []
     t = 0
     lad = None
-    mark = [p]
-    total = max(1, len(d))
-    for s in records(d, p, mark):
+    base = 0.0
+    if act is None and jump:
+        clip.acts = scan(d, p, prog)
+        act = next((x for x in clip.acts if x.cur), None)
+        if act is not None:
+            base = 0.9
+    clip.act = act
+    start = act.off if act is not None else p
+    skip = act.sid if act is not None else None
+    stop = act.sid if act is not None and not act.cur else None
+    ended = False
+    mark = [start]
+    total = max(1, len(d) - start)
+    for s in records(d, start, mark):
         if prog is not None:
-            prog[0] = mark[0] / total
+            prog[0] = base + (1.0 - base) * (mark[0] - start) / total
         try:
             raw = decode(s)
         except ValueError:
@@ -694,6 +781,13 @@ def rd(path, cap=MAXB, prog=None):
         if not raw or raw[0] != 1:
             continue
         for c in cmds(raw):
+            if skip is not None:
+                if c[0] != 2 or sid_of(c) != skip:
+                    continue
+                skip = None
+            if stop is not None and c[0] == 3 and sid_of(c) == stop:
+                ended = True
+                break
             try:
                 cl = list(expand(c)) if c[0] in (67, 68) else [c]
             except Exception:
@@ -718,13 +812,19 @@ def rd(path, cap=MAXB, prog=None):
                     clip.ts.append(t)
                     cur = []
                     t += a[0] if op == 0 else a[1]
+        if ended:
+            break
     if cur:
         clip.frames.append((t, cur))
         clip.ts.append(t)
     clip.ms = t
     clip.partial = len(d) >= cap
-    if clip.scene is None:
+    if act is not None:
+        clip.scene = act.sid
+    elif clip.scene is None:
         clip.scene = lad
+    if act is not None and act.cur and start != p and not clip.frames:
+        return rd(path, cap, prog, None, False)
     if prog is not None:
         prog[0] = 1.0
     return clip
@@ -769,12 +869,14 @@ def refs(a):
     return (a[4],) if a[2] == 'i' else (a[4] if a[2] == 'ids' else ())
 
 
-def xport(src, out, ms, size=None, cancel=None):
+def xport(src, out, ms, size=None, cancel=None, until=None):
     with open(src, 'rb') as f:
         d = f.read(size) if size else f.read()
     p = header(d)[2]
     its = []
     t = 0
+    fin = False
+    seen = 0
     for r in records(d, p):
         if cancel is not None and cancel.is_set():
             raise InterruptedError
@@ -791,11 +893,21 @@ def xport(src, out, ms, size=None, cancel=None):
                         op, a = parse(cc)
                     except Exception:
                         op, a = cc[0], None
+                    if until is not None and a is not None and op in (2, 3) and a[0] == until[0]:
+                        if op == 2:
+                            seen += 1
+                        elif seen == until[1]:
+                            fin = True
+                            break
                     its.append((1, bytes(cc), op, a, t < ms))
                     if op in (0, 65):
                         t += a[0] if op == 0 else a[1]
+                if fin:
+                    break
         else:
             its.append((2, bytes(r), raw, None, t < ms))
+        if fin:
+            break
     cut = next((i for i, x in enumerate(its) if not x[4]), len(its))
     cur = {}
     scur = {}
@@ -945,11 +1057,236 @@ def xport(src, out, ms, size=None, cancel=None):
     return t
 
 
+SW, SH = 1280.0, 720.0
+
+TXT0 = {
+    'text': '', 'position': (0.0, 0.0, 0.0), 'scale': 1.0,
+    'color': (1.0, 1.0, 1.0, 1.0), 'opacity': 1.0, 'shadow': 0.0,
+    'flatness': 0.0, 'big': False, 'h_align': 'left', 'v_align': 'none',
+    'h_attach': 'center', 'v_attach': 'center', 'maxwidth': 0.0,
+    'rotate': 0.0,
+}
+IMG0 = {
+    'position': (0.0, 0.0), 'scale': (1.0, 1.0), 'color': (1.0, 1.0, 1.0),
+    'tint_color': (1.0, 1.0, 1.0), 'tint2_color': (1.0, 1.0, 1.0),
+    'tint3_color': (1.0, 1.0, 1.0), 'opacity': 1.0, 'attach': 'center',
+    'absolute_scale': True, 'fill_screen': False, 'rotate': 0.0,
+    'texture': None, 'tint_texture': None, 'mask_texture': None,
+    'mesh_opaque': None, 'mesh_transparent': None,
+    'has_alpha_channel': True, 'flash': False,
+}
+IMGATT = {
+    'center': ('c', 'c'), 'topLeft': ('l', 't'), 'topCenter': ('c', 't'),
+    'topRight': ('r', 't'), 'centerRight': ('r', 'c'),
+    'bottomRight': ('r', 'b'), 'bottomCenter': ('c', 'b'),
+    'bottomLeft': ('l', 'b'), 'centerLeft': ('l', 'c'),
+}
+
+
+class AS:
+    __slots__ = ('k', 'sp')
+
+    def __init__(s, k, sp):
+        s.k = k
+        s.sp = sp
+
+    def __eq__(s, o):
+        return isinstance(o, AS) and s.k == o.k and s.sp == o.sp
+
+    def __hash__(s):
+        return hash((s.k, s.sp))
+
+
+class LS(str):
+    __slots__ = ()
+
+
+def _fl(v, d=0.0):
+    try:
+        return float(v)
+    except Exception:
+        return d
+
+
+def _tup(v, n, d):
+    if not isinstance(v, (list, tuple)):
+        v = (v,)
+    v = [_fl(x, 0.0) for x in v]
+    while len(v) < n:
+        v.append(d if len(v) >= 3 else v[-1] if v else d)
+    return tuple(v[:n])
+
+
+class Ovl:
+
+    def __init__(s, kind, attrs):
+        d = s.__dict__
+        d['_k'] = kind
+        d['_a'] = dict(TXT0 if kind == 'text' else IMG0)
+        d['_a'].update(attrs)
+        d['_w'] = None
+        d['_l'] = []
+        d['_last'] = None
+        d['_gone'] = False
+
+    def __setattr__(s, k, v):
+        s._a[k] = v
+
+    def __getattr__(s, k):
+        if k[:1] == '_':
+            raise AttributeError(k)
+        return s._a.get(k)
+
+    def exists(s):
+        return not s._gone
+
+    def handlemessage(s, *a):
+        pass
+
+    def link(s, dn, src, sn):
+        s.__dict__['_l'] = [x for x in s._l if x[0] != dn] + [(dn, src, sn)]
+
+    def pull(s):
+        keep = []
+        for dn, src, sn in s._l:
+            try:
+                ok = src.exists()
+            except Exception:
+                ok = False
+            if not ok:
+                continue
+            keep.append((dn, src, sn))
+            try:
+                v = getattr(src, sn)
+            except Exception:
+                continue
+            s._a[dn] = tuple(v) if isinstance(v, list) else v
+        s.__dict__['_l'] = keep
+
+    def drop(s):
+        w = s._w
+        s.__dict__['_w'] = None
+        s.__dict__['_last'] = None
+        if w is not None and w.exists():
+            w.delete()
+
+    def delete(s, ignore_missing=False):
+        s.__dict__['_gone'] = True
+        s.drop()
+
+    def paint(s, pl, root):
+        if s._gone:
+            return
+        text = s._k == 'text'
+        kw, hid = s.textkw() if text else s.imgkw(pl)
+        fn = textwidget if text else imagewidget
+        w = s._w
+        if w is None or not w.exists():
+            if hid:
+                return
+            s.__dict__['_w'] = fn(parent=root, **kw)
+            s.__dict__['_last'] = kw
+        elif kw != s._last:
+            fn(edit=w, **kw)
+            s.__dict__['_last'] = kw
+
+    def textkw(s):
+        a = s._a
+        txt = a.get('text')
+        txt = '' if txt is None else txt
+        pos = _tup(a['position'], 2, 0.0)
+        ha, va = a['h_attach'], a['v_attach']
+        x = pos[0] + (SW if ha == 'right' else SW / 2 if ha == 'center' else 0.0)
+        y = pos[1] + (SH if va == 'top' else SH / 2 if va == 'center' else 0.0)
+        c = _tup(a['color'], 4, 1.0)
+        al = c[3] * _fl(a['opacity'], 1.0)
+        hid = (
+            not str(txt)
+            or al <= 0.004
+            or not (-4.0 <= x <= SW + 4.0 and -4.0 <= y <= SH + 4.0)
+        )
+        k = VW / SW
+        ky = VH / SH
+        wx, wy = VX + x * k, VY + y * ky
+        big = bool(a['big'])
+        ns = _fl(a['scale'], 1.0)
+        sc = max(0.01, ns * k * (3.5 if big else 1.0))
+        mw = _fl(a['maxwidth'])
+        if mw > 0.0:
+            mw *= k * (1.0 if big else ns)
+        hal = a['h_align'] if a['h_align'] in ('left', 'center', 'right') else 'left'
+        left, right = wx - VX, VX + VW - wx
+        av = right if hal == 'left' else left if hal == 'right' else 2 * min(left, right)
+        mw = max(1.0, min(mw, av) if mw > 0.0 else av)
+        val = a['v_align']
+        val = val if val in ('top', 'center') else 'bottom'
+        kw = dict(
+            position=(wx, wy), size=(0, 0), text=str(txt), h_align=hal,
+            v_align=val, scale=sc, color=(c[0], c[1], c[2], 0.0 if hid else al),
+            maxwidth=mw, shadow=_fl(a['shadow']), flatness=_fl(a['flatness']),
+            big=big, rotate=_fl(a['rotate']),
+            literal=not isinstance(txt, LS),
+        )
+        return kw, hid
+
+    def imgkw(s, pl):
+        a = s._a
+        sc = a['scale']
+        two = isinstance(sc, (list, tuple)) and len(sc) > 1
+        sc = _tup(sc, 2, 0.0)
+        w0, h0 = sc[0], (sc[1] if two else sc[0])
+        pos = _tup(a['position'], 2, 0.0)
+        if a['absolute_scale']:
+            w, h, tx, ty = w0, h0, pos[0], pos[1]
+        else:
+            w, h, tx, ty = SH * w0, SH * h0, pos[0] * SW, pos[1] * SH
+        hh, vv = IMGATT.get(a['attach'], ('c', 'c'))
+        cx = tx + (SW if hh == 'r' else SW / 2 if hh == 'c' else 0.0)
+        cy = ty + (SH if vv == 't' else SH / 2 if vv == 'c' else 0.0)
+        w, h = abs(w), abs(h)
+        if a['fill_screen']:
+            x0, y0, x1, y1 = 0.0, 0.0, SW, SH
+        else:
+            x0, x1, y0, y1 = cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
+        area = (x1 - x0) * (y1 - y0)
+        ix0, ix1, iy0, iy1 = max(x0, 0.0), min(x1, SW), max(y0, 0.0), min(y1, SH)
+        vis = (ix1 - ix0) * (iy1 - iy0) if ix1 > ix0 and iy1 > iy0 else 0.0
+        hid = area <= 0.0 or vis < 0.5 * area
+        op = _fl(a['opacity'], 1.0)
+        if op <= 0.004:
+            hid = True
+        if a['flash'] and int(monotonic() * 10) % 2 == 0:
+            hid = True
+        tex = pl.uia(a['texture'])
+        if a['texture'] is not None and tex is None:
+            hid = True
+        k = VW / SW
+        ky = VH / SH
+        kw = dict(
+            position=(VX + ix0 * k, VY + iy0 * ky),
+            size=(max(0.5, (ix1 - ix0) * k), max(0.5, (iy1 - iy0) * ky)),
+            opacity=0.0 if hid else op,
+            color=_tup(a['color'], 3, 1.0),
+            tint_color=_tup(a['tint_color'], 3, 1.0),
+            tint2_color=_tup(a['tint2_color'], 3, 1.0),
+            tint3_color=_tup(a['tint3_color'], 3, 1.0),
+            rotate=_fl(a['rotate']),
+            has_alpha_channel=bool(a['has_alpha_channel']),
+            texture=tex if tex is not None else gettexture('white'),
+        )
+        for key in ('tint_texture', 'mask_texture', 'mesh_opaque',
+                    'mesh_transparent'):
+            o = pl.uia(a[key])
+            if o is not None:
+                kw[key] = o
+        return kw, hid
+
+
 class Player:
 
     TICK = 8
 
-    def __init__(s, viewer, clip, secs=10):
+    def __init__(s, viewer, clip, secs=10, seek=0):
         s.v = viewer
         s.clip = clip
         s.S = clip.scene
@@ -960,20 +1297,29 @@ class Player:
         s.mats = {}
         s.spaz = {}
         s.assets = {'tex': {}, 'mesh': {}, 'snd': {}, 'cm': {}}
+        s.aspec = {'tex': {}, 'mesh': {}}
+        s.uic = {}
+        s.live = False
+        s.otimer = None
         s.pkgs = list(clip.hpk)
         s.pk = False
         s.paths = {}
         s.errs = Counter()
         s.ok = 0
+        s.flat = 0
         s.secs = secs
         fi, s.cutms = cut(clip, secs)
-        s.pre = [o for _, fr in clip.frames[:fi] for o in fr]
-        s.ops = [o for _, fr in clip.frames[fi:] for o in fr]
+        S0 = s.S
+        s.fsteps = [sum(1 for o, a in fr if o in (1, 65) and a[0] == S0) for _, fr in clip.frames[fi:]]
+        s.fi = fi
+        fj = min(len(clip.frames), fi + max(0, seek))
+        s.pre = [o for _, fr in clip.frames[:fj] for o in fr]
+        s.ops = [o for _, fr in clip.frames[fj:] for o in fr]
         s.nff = sum(1 for o, a in s.pre if o in (1, 65) and a[0] == s.S)
-        npl = sum(1 for o, a in s.ops if o in (1, 65) and a[0] == s.S)
+        npl = sum(s.fsteps)
         s.speed = min(1.0, 8.0 * npl / max(1, clip.ms - s.cutms))
         s.np = npl
-        s.sd = 0
+        s.sd = sum(s.fsteps[:max(0, seek)])
         s.ffwd = False
         s.fc = {}
         s.cq = []
@@ -1040,10 +1386,67 @@ class Player:
             s.timer = Timer(s.TICK / 1000.0, s.tick, repeat=True)
             s.tick()
 
+    def seekframe(s, frac):
+        t = max(0.0, min(1.0, frac)) * s.np
+        c = 0
+        for j, n in enumerate(s.fsteps):
+            if c + n > t:
+                return j
+            c += n
+        return max(0, len(s.fsteps) - 1)
+
     def stop(s):
         s.timer = None
         s.ctimer = None
         s.done = True
+        s.oclear()
+
+    def golive(s):
+        s.live = True
+        s.otimer = AppTimer(1 / 30, s.osync, repeat=True)
+
+    def oclear(s):
+        s.live = False
+        s.otimer = None
+        for n in list(s.nodes.values()):
+            if isinstance(n, Ovl):
+                n.drop()
+
+    def osync(s):
+        if not s.live:
+            return
+        root = St.root
+        if root is None or not root.exists():
+            s.live = False
+            s.otimer = None
+            return
+        ovs = [n for n in s.nodes.values() if isinstance(n, Ovl)]
+        if not ovs:
+            return
+        with s.v.context:
+            for n in ovs:
+                n.pull()
+        for n in ovs:
+            try:
+                n.paint(s, root)
+            except Exception as e:
+                s.err('overlay', e)
+
+    def uia(s, v):
+        if not isinstance(v, AS):
+            return v
+        key = (v.k, v.sp)
+        if key not in s.uic:
+            o = None
+            try:
+                if v.sp[0] == 'n':
+                    o = (gettexture if v.k == 'tex' else uimesh)(v.sp[1])
+                else:
+                    o = (uiaptex if v.k == 'tex' else uiapmesh)(v.sp[1], v.sp[2])
+            except Exception as e:
+                s.err(f'ui {v.k}', e)
+            s.uic[key] = o
+        return s.uic[key]
 
     def calm(s):
         with s.v.context:
@@ -1088,6 +1491,8 @@ class Player:
         a = f'{"Finished" if s.done else "Playing"} {s.sd * 0.008:.1f}s of {s.np * 0.008:.1f}s'
         if s.speed < 0.95:
             a += f'  (recorded in slow motion, {s.speed:.2f}x)'
+        if s.flat:
+            a += f'  ({s.flat} 2D overlaid)'
         return a + f'\ndrift {s.davg():.2f}/{s.dmax:.2f} | {s.resyncs} resyncs | {bad} failed'
 
     def davg(s):
@@ -1138,7 +1543,6 @@ class Player:
             sc != s.S
             or not 0 <= ty < len(NT)
             or NT[ty][0] in SKT
-            or (HOV and NT[ty][0] in OVT)
         ):
             s.skip.add(i)
             return
@@ -1156,11 +1560,18 @@ class Player:
         if at is None:
             return None
         name = NT[s.types[i]][0]
+        ui = name in ('image', 'text') and not at.get('in_world', (0, 0, 0))[2]
         attrs = {}
         for k, (shape, ref, val) in at.items():
-            v = s.conv(shape, ref, val)
+            v = s.conv(shape, ref, val, ui, name == 'text')
             if v is not SKIP:
                 attrs[k] = s.retime(name, k, v)
+        if ui:
+            n = Ovl(name, attrs)
+            s.nodes[i] = n
+            s.flat += 1
+            s.ok += 1
+            return n
         with s.v.context:
             try:
                 n = newnode(name, attrs=attrs)
@@ -1198,7 +1609,9 @@ class Player:
             s.cq = [c for c in s.cq if c[0] != i and c[2] != i]
         if s.fq:
             s.fq = [c for c in s.fq if c[0] != i]
-        if n is not None:
+        if isinstance(n, Ovl):
+            n.delete(ignore_missing=True)
+        elif n is not None:
             with s.v.context:
                 n.delete(ignore_missing=True)
 
@@ -1230,28 +1643,37 @@ class Player:
         n = s.nodes.get(i)
         if n is None:
             return
-        v = s.conv(shape, ref, val)
+        v = s.conv(shape, ref, val, isinstance(n, Ovl), NT[ty][0] == 'text')
         if v is SKIP:
             return
         v = s.retime(NT[ty][0], name, v)
         with s.v.context:
             s.setat(n, NT[ty][0], name, v)
 
-    def conv(s, shape, ref, val):
+    def conv(s, shape, ref, val, ui=False, lj=False):
         if shape == 'null':
             return None
         if shape in ('f', 'fs', 'is'):
             return val
         if shape == 's':
             if val[:1] in ('\x01', '\x02', '\x03'):
-                return val[1:] if val[0] == '\x01' else SKIP
+                if val[0] == '\x01':
+                    return val[1:]
+                if val[0] == '\x02' and lj:
+                    return LS(val[1:])
+                if val[0] == '\x03' and lj:
+                    try:
+                        return LangStr(val[1:], packages=[int(x) for x in s.pkgs]).evaluate()
+                    except Exception as e:
+                        s.err('langstr', e)
+                return SKIP
             return val
         if shape == 'i':
             if ref == 'int':
                 return int(val)
             if ref == 'bool':
                 return bool(val)
-            o = s.look(ref, val)
+            o = s.uiref(ref, val) if ui and ref in s.aspec else s.look(ref, val)
             if o is None:
                 s.err(f'unresolved {ref}')
                 return SKIP
@@ -1260,6 +1682,10 @@ class Player:
         if any(o is None for o in objs):
             s.err(f'unresolved {ref} in list')
         return [o for o in objs if o is not None]
+
+    def uiref(s, ref, i):
+        sp = s.aspec[ref].get(i)
+        return None if sp is None else AS(ref, sp)
 
     def look(s, ref, i):
         if ref == 'node':
@@ -1283,8 +1709,12 @@ class Player:
         try:
             sn = NT[s.types[a]][1][aa]
             dn = NT[s.types[b]][1][bb]
-            with s.v.context:
-                src.connectattr(sn, dst, dn)
+            if isinstance(dst, Ovl):
+                if not isinstance(src, Ovl):
+                    dst.link(dn, src, sn)
+            elif not isinstance(src, Ovl):
+                with s.v.context:
+                    src.connectattr(sn, dst, dn)
         except Exception as e:
             s.err(f'connect {a}.{aa} -> {b}.{bb}', e)
             return
@@ -1313,8 +1743,16 @@ class Player:
             )
             s.nodes[cid] = c
             s.types[cid] = ty
-            g.connectattr(NT[s.types[gn]][1][ga], c, NT[ty][1][ci])
-            c.connectattr(NT[ty][1][co], t, NT[s.types[tn]][1][ta])
+            gname = NT[s.types[gn]][1][ga]
+            cin = NT[ty][1][ci]
+            cout = NT[ty][1][co]
+            tname = NT[s.types[tn]][1][ta]
+            if not isinstance(g, Ovl):
+                g.connectattr(gname, c, cin)
+            if isinstance(t, Ovl):
+                t.link(tname, c, cout)
+            else:
+                c.connectattr(cout, t, tname)
         s.ok += 1
 
 
@@ -1443,6 +1881,8 @@ class Player:
         def f(sc, i, name):
             if sc != s.S:
                 return
+            if kind in s.aspec:
+                s.aspec[kind][i] = ('n', name)
             with s.v.context:
                 try:
                     s.assets[kind][i] = NMG[kind](name)
@@ -1454,6 +1894,8 @@ class Player:
     def hdrop(s, kind):
         def f(i):
             s.assets[kind].pop(i, None)
+            if kind in s.aspec:
+                s.aspec[kind].pop(i, None)
 
         return f
 
@@ -1474,6 +1916,8 @@ class Player:
                         apv, PKK[kind]
                     )
                 name = s.paths[key][idx]
+                if kind in s.aspec:
+                    s.aspec[kind][i] = ('p', apv, name)
                 with s.v.context:
                     s.assets[kind][i] = APG[kind](apv, name)
             except Exception as e:
@@ -1483,7 +1927,7 @@ class Player:
 
 
     FOV = 40.0
-    ASP = 528.0 / 297.0
+    ASP = 528.0 / 333.0
 
     def camera(s, b):
         if b is None or len(b) != 6:
@@ -1518,12 +1962,6 @@ class Player:
         s.cp, s.ct = list(s.auto[0]), list(s.auto[1])
         s.gp, s.gt = list(s.cp), list(s.ct)
         s.ctimer = AppTimer(1 / 60, s.cstep, repeat=True)
-
-    def creset(s):
-        s.man = False
-        s.ctimer = None
-        if s.auto:
-            s.put(*s.auto)
 
     LONG = 0.5
 
@@ -1634,7 +2072,7 @@ class Player:
 class Widget:
 
     def __init__(self):
-        self.going = False
+        self.transitioning_out = False
         self.fx = []
 
     def fimg(self, **kw):
@@ -1671,7 +2109,7 @@ class Widget:
                 textwidget(edit=w, color=(b[0], b[1], b[2], a * f))
 
     def __bool__(self):
-        return self.root.exists() and (not getattr(self.parent, 'going', False))
+        return self.root.exists() and (not getattr(self.parent, 'transitioning_out', False))
 
     def exists(self):
         return bool(self)
@@ -1681,138 +2119,369 @@ class Widget:
         return a + (b - a) * t
 
     @staticmethod
-    def ease(t):
+    def ease_out(t):
         return 1 - (1 - t) ** 3
 
-class Stepper(Widget):
+class Dropdown(Widget):
+    """
+    A pop-out selection menu with live overlay
 
-    class Style:
-        NUMERIC = 1
-        LIST = 2
+    parent: The current container
+    choices: List of options
+    selected_index: Starting choice
+    position: Where it sits
+    size: Header size
+    color: Box color
+    textcolor: Label color
+    accent_color: Accent color
+    on_value_change: Change callback/
+    """
 
-    def __init__(self, parent, position=(0, 0), size=(190, 44), style=Style.NUMERIC, value=1, lo=0, hi=99, step=1, choices=None, sel=0, onv=None):
+    def __init__(
+        self,
+        parent: bui.Widget,
+        choices: list[str],
+        selected_index: int = 0,
+        position: tuple[float, float] = (0, 0),
+        size: tuple[float, float] = (300, 40),
+        color: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        textcolor: tuple[float, float, float] = (0.1, 0.1, 0.1),
+        accent_color: tuple[float, float, float] = (0.0, 0.47, 0.84),
+        on_value_change: 'Callable[[int, str], None] | None' = None
+    ):
         super().__init__()
         self.parent = parent
-        self.size = size
-        self.style = Stepper.Style.LIST if choices or style == Stepper.Style.LIST else Stepper.Style.NUMERIC
-        self.value = value
-        self.lo = lo
-        self.hi = hi
-        self.step = step
         self.choices = choices or ['']
-        self.index = max(0, min(sel, len(self.choices) - 1))
-        self.onv = onv
-        self.root = containerwidget(parent=parent, size=size, background=False, position=position)
-        pize = self.size
-        cr = 12.0
-        bth = 1.5
-        self.fimg(texture=gettexture('circle'), position=(0, pize[1] - cr * 2), size=(cr * 2, cr * 2), color=(0, 0, 0))
-        self.fimg(texture=gettexture('circle'), position=(pize[0] - cr * 2, pize[1] - cr * 2), size=(cr * 2, cr * 2), color=(0, 0, 0))
-        self.fimg(texture=gettexture('circle'), position=(0, 0), size=(cr * 2, cr * 2), color=(0, 0, 0))
-        self.fimg(texture=gettexture('circle'), position=(pize[0] - cr * 2, 0), size=(cr * 2, cr * 2), color=(0, 0, 0))
-        self.fimg(texture=gettexture('white'), position=(cr, 0), size=(pize[0] - cr * 2, pize[1]), color=(0, 0, 0))
-        self.fimg(texture=gettexture('white'), position=(0, cr), size=(pize[0], pize[1] - cr * 2), color=(0, 0, 0))
-        icr = cr - bth
-        self.fimg(texture=gettexture('circle'), position=(bth, pize[1] - bth - icr * 2), size=(icr * 2, icr * 2), color=(1, 1, 1))
-        self.fimg(texture=gettexture('circle'), position=(pize[0] - bth - icr * 2, pize[1] - bth - icr * 2), size=(icr * 2, icr * 2), color=(1, 1, 1))
-        self.fimg(texture=gettexture('circle'), position=(bth, bth), size=(icr * 2, icr * 2), color=(1, 1, 1))
-        self.fimg(texture=gettexture('circle'), position=(pize[0] - bth - icr * 2, bth), size=(icr * 2, icr * 2), color=(1, 1, 1))
-        self.fimg(texture=gettexture('white'), position=(bth + icr, bth), size=(pize[0] - (bth + icr) * 2, pize[1] - bth * 2), color=(1, 1, 1))
-        self.fimg(texture=gettexture('white'), position=(bth, bth + icr), size=(pize[0] - bth * 2, pize[1] - (bth + icr) * 2), color=(1, 1, 1))
-        btw = pize[1] * 1.05
-        mw = pize[0] - btw * 2
-        self.fimg(texture=gettexture('white'), position=(btw, bth), size=(1.2, pize[1] - bth * 2), color=(0.82, 0.82, 0.84))
-        self.fimg(texture=gettexture('white'), position=(pize[0] - btw, bth), size=(1.2, pize[1] - bth * 2), color=(0.82, 0.82, 0.84))
-        lst = self.style == Stepper.Style.LIST
-        mtxt = SpecialChar.DOWN_ARROW.value if lst else '-'
-        ptxt = SpecialChar.UP_ARROW.value if lst else '+'
-        sym = 0.85 if lst else 1.35
-        ctxt = self.choices[self.index] if lst else str(self.value)
-        self.mlbl = self.ftxt(position=(0, 0), size=(btw, pize[1]), text=mtxt, scale=sym, v_align='center', h_align='center', color=(0.1, 0.1, 0.1))
-        self.plbl = self.ftxt(position=(pize[0] - btw, 0), size=(btw, pize[1]), text=ptxt, scale=sym, v_align='center', h_align='center', color=(0.1, 0.1, 0.1))
-        self.vlbl = self.ftxt(position=(btw, 0), size=(mw, pize[1]), text=ctxt, scale=0.9 if lst else 1.05, v_align='center', h_align='center', color=(0.1, 0.1, 0.1), maxwidth=mw - 6.0)
-        buttonwidget(parent=self.root, texture=gettexture('empty'), enable_sound=False, label='', size=(btw, pize[1]), position=(0, 0), on_activate_call=self.dec, repeat=True)
-        buttonwidget(parent=self.root, texture=gettexture('empty'), enable_sound=False, label='', size=(btw, pize[1]), position=(pize[0] - btw, 0), on_activate_call=self.inc, repeat=True)
-        self.upd()
+        self.selected_index = max(0, min(selected_index, len(self.choices) - 1))
+        self.position = position
+        self.size = size
+        self.color = color
+        self.textcolor = textcolor
+        self.accent_color = accent_color
+        self.on_value_change = on_value_change
 
-    def upd(self):
-        if self.style == Stepper.Style.LIST:
-            textwidget(self.vlbl, text=self.choices[self.index])
-            amin = self.index <= 0
-            amax = self.index >= len(self.choices) - 1
-        else:
-            textwidget(self.vlbl, text=str(self.value))
-            amin = self.value <= self.lo
-            amax = self.value >= self.hi
-        mnc = (0.6, 0.6, 0.6) if amin else (0.1, 0.1, 0.1)
-        pc = (0.6, 0.6, 0.6) if amax else (0.1, 0.1, 0.1)
-        textwidget(self.mlbl, color=mnc)
-        textwidget(self.plbl, color=pc)
-        self.rebase(self.mlbl, mnc)
-        self.rebase(self.plbl, pc)
+        self.is_open = False
+        self.anim_t = 0.0
+        self.anim_timer = None
+        self.flyout = None
 
-    def dec(self):
-        if self.going:
+        self.border_col = (0.65, 0.65, 0.65)
+        self.border_thick = 1.2
+        self.item_h = max(28.0, size[1] * 0.9)
+        self.total_menu_h = self.item_h * len(self.choices)
+
+        self.root = bui.containerwidget(
+            parent=parent,
+            size=size,
+            background=False,
+            position=position
+        )
+        self.header_border = bui.imagewidget(
+            parent=self.root,
+            texture=bui.gettexture('white'),
+            size=size,
+            position=(0, 0),
+            color=self.border_col
+        )
+        self.header_bg = bui.imagewidget(
+            parent=self.root,
+            texture=bui.gettexture('white'),
+            size=(size[0] - self.border_thick * 2, size[1] - self.border_thick * 2),
+            position=(self.border_thick, self.border_thick),
+            color=self.color
+        )
+        self.header_accent_line = bui.imagewidget(
+            parent=self.root,
+            texture=bui.gettexture('white'),
+            size=(size[0], 2.0),
+            position=(0, 0),
+            color=self.border_col
+        )
+        self.header_label = bui.textwidget(
+            parent=self.root,
+            position=(14, 0),
+            size=(size[0] - 50, size[1]),
+            text=self.choices[self.selected_index],
+            v_align='center',
+            h_align='left',
+            color=self.textcolor,
+            maxwidth=size[0] - 50
+        )
+        self.header_arrow = bui.textwidget(
+            parent=self.root,
+            position=(size[0] - 32, 0),
+            size=(24, size[1]),
+            text=bui.charstr(bui.SpecialChar.DOWN_ARROW),
+            color=(0.3, 0.3, 0.3),
+            scale=0.75,
+            v_align='center',
+            h_align='center'
+        )
+        self.header_btn = bui.buttonwidget(
+            parent=self.root,
+            texture=bui.gettexture('empty'),
+            enable_sound=False,
+            label='',
+            size=size,
+            position=(0, 0),
+            on_activate_call=self.toggle
+        )
+
+        self.item_bgs = []
+        self.item_bars = []
+        self.item_texts = []
+        self.item_btns = []
+
+        self.life_timer = bui.AppTimer(
+            0.01, lambda: (
+                not self and self.delete(hard=False)
+            ), repeat=True
+        )
+
+    @staticmethod
+    def lerp_col(a, b, t):
+        return tuple(Widget.lerp(a[i], b[i], t) for i in range(3))
+
+    def build_flyout(self):
+        self.kill_flyout()
+
+        flyout_pos = (
+            self.position[0],
+            self.position[1] - self.total_menu_h
+        )
+
+        self.flyout = bui.containerwidget(
+            parent=self.parent,
+            size=(self.size[0], self.total_menu_h),
+            position=flyout_pos,
+            background=False
+        )
+        self.menu_border = bui.imagewidget(
+            parent=self.flyout,
+            texture=bui.gettexture('white'),
+            size=(self.size[0], 0),
+            position=(0, self.total_menu_h),
+            color=self.border_col,
+            opacity=0.0
+        )
+        self.menu_bg = bui.imagewidget(
+            parent=self.flyout,
+            texture=bui.gettexture('white'),
+            size=(self.size[0] - self.border_thick * 2, 0),
+            position=(self.border_thick, self.total_menu_h),
+            color=self.color,
+            opacity=0.0
+        )
+
+        self.item_bgs = []
+        self.item_bars = []
+        self.item_texts = []
+        self.item_btns = []
+
+        for i, text in enumerate(self.choices):
+            item_y = self.total_menu_h - (i + 1) * self.item_h
+            tint = bui.imagewidget(
+                parent=self.flyout,
+                texture=bui.gettexture('white'),
+                size=(self.size[0] - self.border_thick * 2, self.item_h),
+                position=(self.border_thick, item_y),
+                color=(0.88, 0.88, 0.88),
+                opacity=0.0
+            )
+            self.item_bgs.append(tint)
+            bar = bui.imagewidget(
+                parent=self.flyout,
+                texture=bui.gettexture('white'),
+                size=(3.5, self.item_h * 0.55),
+                position=(self.border_thick + 2, item_y + self.item_h * 0.225),
+                color=self.accent_color,
+                opacity=0.0
+            )
+            self.item_bars.append(bar)
+            txt = bui.textwidget(
+                parent=self.flyout,
+                position=(16, item_y),
+                size=(self.size[0] - 32, self.item_h),
+                text=text,
+                v_align='center',
+                h_align='left',
+                color=(*self.textcolor, 0.0),
+                maxwidth=self.size[0] - 32
+            )
+            self.item_texts.append(txt)
+            btn = bui.buttonwidget(
+                parent=self.flyout,
+                texture=bui.gettexture('empty'),
+                enable_sound=False,
+                label='',
+                size=(self.size[0], self.item_h),
+                position=(0, item_y),
+                on_activate_call=bui.CallPartial(self.select, i)
+            )
+            self.item_btns.append(btn)
+
+    def kill_flyout(self):
+        if self.flyout and self.flyout.exists():
+            self.flyout.delete()
+        self.flyout = None
+        self.item_bgs = []
+        self.item_bars = []
+        self.item_texts = []
+        self.item_btns = []
+
+    def toggle(self):
+        bui.getsound('deek').play()
+        self.is_open = not self.is_open
+        if self.is_open and (self.flyout is None or not self.flyout.exists()):
+            self.build_flyout()
+
+        self.anim_start = self.anim_t
+        self.anim_end = 1.0 if self.is_open else 0.0
+        self.anim_fire()
+
+    def select(self, index: int):
+        if not self.is_open or self.transitioning_out:
             return
-        if self.style == Stepper.Style.LIST:
-            if self.index <= 0:
-                return
-            getsound('deek').play()
-            self.index -= 1
-            self.upd()
-            if self.onv:
-                self.onv(self.choices[self.index])
-        else:
-            if self.value <= self.lo:
-                return
-            getsound('deek').play()
-            self.value = max(self.lo, self.value - self.step)
-            self.upd()
-            if self.onv:
-                self.onv(self.value)
+        bui.getsound('deek').play()
+        self.selected_index = index
+        bui.textwidget(self.header_label, text=self.choices[index])
+        if self.on_value_change:
+            self.on_value_change(index, self.choices[index])
+        self.toggle()
 
-    def inc(self):
-        if self.going:
+    def anim_fire(self):
+        self.anim_duration = 10
+        self.anim_indx = 0
+        self.anim_timer = bui.AppTimer(
+            1 / 60, self.anim_step, repeat=True
+        )
+
+    def anim_step(self):
+        if not self:
             return
-        if self.style == Stepper.Style.LIST:
-            if self.index >= len(self.choices) - 1:
-                return
-            getsound('deek').play()
-            self.index += 1
-            self.upd()
-            if self.onv:
-                self.onv(self.choices[self.index])
-        else:
-            if self.value >= self.hi:
-                return
-            getsound('deek').play()
-            self.value = min(self.hi, self.value + self.step)
-            self.upd()
-            if self.onv:
-                self.onv(self.value)
+        self.anim_indx += 1
+        if self.anim_indx > self.anim_duration:
+            self.anim_timer = None
+            self.anim_t = self.anim_end
+            self.anim_apply()
+            if not self.is_open:
+                self.kill_flyout()
+            return
 
-    def setval(self, val):
-        self.value = max(self.lo, min(self.hi, val))
-        self.upd()
+        t = self.anim_indx / self.anim_duration
+        eased_t = self.ease_out(t)
+        self.anim_t = self.lerp(self.anim_start, self.anim_end, eased_t)
+        self.anim_apply()
 
-    def setidx(self, indx):
-        self.index = max(0, min(len(self.choices) - 1, indx))
-        self.upd()
+    def anim_apply(self):
+        accent_col = self.lerp_col(self.border_col, self.accent_color, self.anim_t)
+        bui.imagewidget(self.header_accent_line, color=accent_col)
 
-    def delete(self):
+        if not self.flyout or not self.flyout.exists():
+            return
+
+        curr_h = self.total_menu_h * self.anim_t
+        bg_y = self.total_menu_h - curr_h
+
+        bui.imagewidget(
+            self.menu_border,
+            size=(self.size[0], curr_h),
+            position=(0, bg_y),
+            opacity=self.anim_t
+        )
+        bui.imagewidget(
+            self.menu_bg,
+            size=(self.size[0] - self.border_thick * 2, max(0.0, curr_h - self.border_thick)),
+            position=(self.border_thick, bg_y),
+            opacity=self.anim_t
+        )
+
+        for i in range(len(self.choices)):
+            item_threshold = (i + 0.2) * self.item_h
+            if curr_h > item_threshold:
+                item_fade = min(1.0, (curr_h - item_threshold) / (self.item_h * 0.8))
+            else:
+                item_fade = 0.0
+
+            alpha = item_fade * self.anim_t
+            bui.textwidget(self.item_texts[i], color=(*self.textcolor, alpha))
+
+            if i == self.selected_index:
+                bui.imagewidget(self.item_bgs[i], opacity=alpha * 0.45)
+                bui.imagewidget(self.item_bars[i], opacity=alpha)
+            else:
+                bui.imagewidget(self.item_bgs[i], opacity=0.0)
+                bui.imagewidget(self.item_bars[i], opacity=0.0)
+
+    def delete(self, hard=True):
+        self.anim_timer = None
+        self.life_timer = None
+        if not hard: return
+        self.kill_flyout()
         self.root.delete()
+
+
+class ActPicker(Dropdown):
+    """Dropdown that can be refilled, fades with its dialog, fits in it."""
+
+    def __init__(self, parent, choices, room, **kw):
+        super().__init__(parent, choices, **kw)
+        self.room = room
+        self.full_h = self.item_h
+        self.life_timer = bui.AppTimer(1 / 30, self.watch, repeat=True)
+
+    def set(self, choices, index):
+        self.shut_menu()
+        self.choices = choices
+        self.selected_index = index
+        self.item_h = min(self.full_h, self.room / len(choices))
+        self.total_menu_h = self.item_h * len(choices)
+        bui.textwidget(edit=self.header_label, text=choices[index])
+
+    def build_flyout(self):
+        super().build_flyout()
+        for w in self.item_texts:
+            bui.textwidget(edit=w, scale=min(1.0, self.item_h / 32.0))
+
+    def kill_flyout(self):
+        if (self.flyout and self.flyout.exists()
+                and self.parent.get_selected_child() == self.flyout):
+            bui.containerwidget(edit=self.parent, selected_child=self.root)
+        super().kill_flyout()
+
+    def shut_menu(self):
+        self.is_open = False
+        self.anim_timer = None
+        self.anim_t = 0.0
+        self.kill_flyout()
+        self.anim_apply()
+
+    def watch(self):
+        if not self:
+            self.delete(hard=False)
+        elif self.is_open and self.parent.get_selected_child() not in (
+            self.root, self.flyout
+        ):
+            self.toggle()
+
+    def fade(self, f):
+        if self.transitioning_out:
+            self.shut_menu()
+        for w in (self.header_border, self.header_bg, self.header_accent_line):
+            bui.imagewidget(edit=w, opacity=f)
+        bui.textwidget(edit=self.header_label, color=(*self.textcolor, f))
+        bui.textwidget(edit=self.header_arrow, color=(0.3, 0.3, 0.3, f))
 
 class TextBox(Widget):
     """Editable text input with a blinking selector (from bauiv1x)."""
 
-    def __init__(self, parent, text='', hint='Write Something...', position=(0, 0), size=(300, 40), scale=1.0, on_text_change=None):
+    def __init__(self, parent, text='', hint='Write Something...', position=(0, 0), size=(300, 40), scale=1.0, clearable=True):
         super().__init__()
         self.parent = parent
         self.text = text
         self.hint = hint
         self.size = size
         self.scale = scale
-        self.on_text_change = on_text_change
         self.fv = 1.0
         self.focused = False
         self.blink_state = False
@@ -1821,7 +2490,7 @@ class TextBox(Widget):
         clear_sz = size[1] - 12.0
         clear_x = size[0] - clear_sz - 6.0
         clear_y = 6.0
-        self.max_text_w = clear_x - self.pad_left - 8.0
+        self.max_text_w = clear_x - self.pad_left - 8.0 if clearable else size[0] - self.pad_left * 2
         self.text_x = self.pad_left + (self.scale - 1.0) * (self.max_text_w / 2.0) if self.scale != 1.0 else self.pad_left
         self.cursor_h = size[1] * 0.52
         self.cursor_y = (size[1] - self.cursor_h) / 2.0
@@ -1833,7 +2502,7 @@ class TextBox(Widget):
         self.hint_widget = textwidget(parent=self.root, position=(self.text_x, 0), size=(self.max_text_w, size[1]), text=self.hint, v_align='center', h_align='left', scale=self.scale, color=(0.55, 0.55, 0.55, 0.5), maxwidth=self.max_text_w)
         self.label_widget = textwidget(parent=self.root, position=(self.text_x, 0), size=(self.max_text_w, size[1]), text=self.text, v_align='center', h_align='left', scale=self.scale, color=(0.1, 0.1, 0.1, 1.0), maxwidth=self.max_text_w)
         self.blinker = imagewidget(parent=self.root, texture=gettexture('white'), size=(1.8, self.cursor_h), position=(self.pad_left, self.cursor_y), color=(0.1, 0.1, 0.1), opacity=0.0)
-        self.clear_btn = buttonwidget(parent=self.root, texture=gettexture('white'), enable_sound=False, size=(clear_sz, clear_sz), position=(clear_x, clear_y), color=(0.88, 0.88, 0.88), textcolor=(0.45, 0.45, 0.45, 1.0), label=SpecialChar.CLOSE.value, on_activate_call=self.clear)
+        self.clear_btn = None if not clearable else buttonwidget(parent=self.root, texture=gettexture('white'), enable_sound=False, size=(clear_sz, clear_sz), position=(clear_x, clear_y), color=(0.88, 0.88, 0.88), textcolor=(0.45, 0.45, 0.45, 1.0), label=SpecialChar.CLOSE.value, on_activate_call=self.clear)
         self.blink_timer = None
         self.update_blinker_pos()
         self.paint()
@@ -1847,7 +2516,8 @@ class TextBox(Widget):
         textwidget(edit=self.hint_widget, color=(0.55, 0.55, 0.55, ha * f))
         textwidget(edit=self.label_widget, color=(0.1, 0.1, 0.1, f))
         imagewidget(edit=self.blinker, opacity=(1.0 if self.blink_state else 0.0) * f)
-        buttonwidget(edit=self.clear_btn, opacity=f, textcolor=(0.45, 0.45, 0.45, f))
+        if self.clear_btn is not None:
+            buttonwidget(edit=self.clear_btn, opacity=f, textcolor=(0.45, 0.45, 0.45, f))
 
     def fade(self, f):
         self.fv = f
@@ -1882,8 +2552,6 @@ class TextBox(Widget):
             self.reset_blink()
         else:
             self.stop_blink()
-        if self.on_text_change:
-            self.on_text_change('')
 
     def value(self):
         return textwidget(query=self.engine) if self.root.exists() else self.text
@@ -1906,14 +2574,14 @@ class TextBox(Widget):
             self.paint()
 
     def toggle_blink(self):
-        if not self.root.exists() or self.going or not self.focused:
+        if not self.root.exists() or self.transitioning_out or not self.focused:
             self.stop_blink()
             return
         self.blink_state = not self.blink_state
         self.paint()
 
     def poll(self):
-        if not self.root.exists() or self.going:
+        if not self.root.exists() or self.transitioning_out:
             self.poll_timer = None
             self.blink_timer = None
             return
@@ -1929,14 +2597,42 @@ class TextBox(Widget):
             else:
                 self.stop_blink()
             self.paint()
-            if self.on_text_change:
-                self.on_text_change(self.text)
 
     def delete(self):
         self.poll_timer = None
         self.blink_timer = None
         if self.root.exists():
             self.root.delete()
+
+
+class SecBox(TextBox):
+    """Whole seconds from 1 to hi; anything else means hi."""
+
+    hi = 0
+
+    def read(self):
+        v = self.value().strip()
+        if v and all(c in '0123456789' for c in v) and 1 <= int(v) <= self.hi:
+            return int(v)
+        return self.hi
+
+    def setval(self, val):
+        self.text = str(val)
+        textwidget(edit=self.engine, text=self.text)
+        textwidget(edit=self.label_widget, text=self.text)
+        self.update_blinker_pos()
+        self.paint()
+
+    def setmax(self, hi):
+        self.hi = hi
+        self.setval(hi or '')
+
+    def poll(self):
+        super().poll()
+        if not self.root.exists() or self.transitioning_out:
+            return
+        if self.hi and not self.focused and self.text != str(self.read()):
+            self.setval(self.read())
 
 
 class Dialog(Widget):
@@ -1959,6 +2655,7 @@ class Dialog(Widget):
         self.onx = onx
         self.root = containerwidget(parent=self.parent, transition='none', size=pize, scale=zoom, background=False)
         self.bgp = pize
+        self.catch = buttonwidget(parent=self.root, texture=gettexture('empty'), enable_sound=False, label='', size=pize, position=(0, 0))
         self.bgwid = imagewidget(parent=self.root, texture=gettexture('white'), size=pize, position=(0, 0), color=self.color, opacity=0.0)
         self.bord = imagewidget(parent=self.root, texture=gettexture('white'), size=(pize[0] + 2, pize[1] + 2), position=(-1, -1), color=(0.6, 0.6, 0.6), opacity=0.0)
         self.bfill = imagewidget(parent=self.root, texture=gettexture('white'), size=pize, position=(0, 0), color=self.color, opacity=0.0)
@@ -2060,11 +2757,11 @@ class Dialog(Widget):
         if self.aidx > self.adur:
             self.atimer = None
             self.aply(self.aend)
-            if self.going:
+            if self.transitioning_out:
                 self.delete()
             return
         t = self.aidx / self.adur
-        et = self.ease(t)
+        et = self.ease_out(t)
         value = self.lerp(self.astart, self.aend, et)
         self.aply(value)
 
@@ -2106,12 +2803,12 @@ class Dialog(Widget):
             self.dismiss()
 
     def dismiss(self):
-        if self.going:
+        if self.transitioning_out:
             return
         getsound('deek').play()
-        self.going = True
+        self.transitioning_out = True
         for k in self.kids:
-            k.going = True
+            k.transitioning_out = True
         if self.onx:
             self.onx()
         self.aout()
@@ -2145,6 +2842,14 @@ class Bar(Widget):
         self.rim = rim
         self.buf = self.layer((0.8, 0.8, 0.8))
         self.fill = self.layer(self.color)
+        self.hold = False
+        nd = pize[1] * 1.35
+        self.nd = nd
+        self.nrim = self.fimg(texture=gettexture('circle'), position=(0, 0), size=(nd + 4, nd + 4), color=(0.05, 0.05, 0.05))
+        self.nub = self.fimg(texture=gettexture('circle'), position=(0, 0), size=(nd, nd), color=(1, 1, 1))
+        self.tipon = False
+        self.tbg = self.fimg(texture=gettexture('white'), position=(0, 0), size=(0, 0), color=(0, 0, 0), opacity=0.75)
+        self.ttx = self.ftxt(position=(0, 0), size=(0, 0), text='', h_align='center', v_align='center', maxwidth=60, scale=0.7, color=(1, 1, 1))
         self.setbuf(0.0)
         self.setval(value)
 
@@ -2169,20 +2874,49 @@ class Bar(Widget):
     def setval(self, value):
         self.value = value
         self.draw(self.fill, value)
+        if not self.hold:
+            self.nubto(value)
+            self.tipoff()
+
+    def nubx(self, value):
+        h = self.chunk[1]
+        return self.rim + max(h, self.chunk[0] * min(1.0, max(0.0, value))) - h / 2
+
+    def tipat(self, value, text):
+        tw, th = 46, 18
+        cx = self.nubx(value)
+        cy = self.size[1] / 2 + self.nd / 2 + 4 + th / 2 + 2
+        imagewidget(edit=self.tbg, position=(cx - tw / 2, cy - th / 2), size=(tw, th))
+        textwidget(edit=self.ttx, position=(cx, cy), text=text)
+        self.tipon = True
+
+    def tipoff(self):
+        if self.tipon:
+            self.tipon = False
+            imagewidget(edit=self.tbg, size=(0, 0))
+            textwidget(edit=self.ttx, text='')
+
+    def nubto(self, value):
+        cx = self.nubx(value)
+        cy = self.size[1] / 2
+        imagewidget(edit=self.nrim, position=(cx - self.nd / 2 - 2, cy - self.nd / 2 - 2))
+        imagewidget(edit=self.nub, position=(cx - self.nd / 2, cy - self.nd / 2))
 
     def setbuf(self, value):
         self.bufval = value
         self.draw(self.buf, value)
 
 
-WW, HH = 560, 533
-VX, VY, VW, VH = 16, 134, 528, 297
+BH = 36
+WW, HH = 560, 577
+VX, VY, VW, VH = 16, 90, 528, 297 + BH
 
 
 class Vwr(Base):
-    def __init__(s, clip, secs):
+    def __init__(s, clip, secs, seek=0):
         s.sv = SceneViewer(256, 256)
-        s.player = Player(s.sv, clip, secs)
+        s.scrub = None
+        s.player = Player(s.sv, clip, secs, seek)
         s.player.on_long = s.ring_up
         s.player.start()
 
@@ -2261,6 +2995,11 @@ class Vwr(Base):
         return True
 
     def handle_press(s, x, y):
+        blur()
+        if St.clip is not None and y * VH <= BH:
+            s.scrub = x
+            scrubto(x)
+            return
         if flashing():
             return
         try:
@@ -2270,16 +3009,32 @@ class Vwr(Base):
         s.player.press(x, y)
 
     def handle_drag(s, x, y):
+        if s.scrub is not None:
+            s.scrub = x
+            scrubto(x)
+            return
         if flashing():
             return
         s.ring_move(x, y)
         s.player.drag(x, y)
 
     def handle_release(s):
+        if s.scrub is not None:
+            x, s.scrub = s.scrub, None
+            if St.bar is not None:
+                St.bar.hold = False
+                St.bar.tipoff()
+            seekgo(scrubfrac(x))
+            return
         if flashing():
             return
         s.ring_up()
         s.player.release()
+
+
+def blur():
+    if St.dlg is not None and St.root is not None and St.root.exists():
+        containerwidget(edit=St.root, selected_child=St.dlg.catch)
 
 
 def flashing():
@@ -2315,8 +3070,15 @@ class St:
     zoom = 1.0
     btn = None
     stopic = None
+    seekj = 0
+    strip = []
     playing = False
     fin = False
+    acts = []
+    actidx = 0
+    cache = {}
+    astep = None
+    size = 0
 
 
 def tyid():
@@ -2335,7 +3097,7 @@ def hook():
             if isinstance(d, CharacterViewerDepiction) and d.spaz == MARK:
                 v = ui.viewers.get(key, Vwr)
                 if v is None and St.clip is not None and St.root is not None:
-                    v = Vwr(St.clip, St.secs)
+                    v = Vwr(St.clip, St.secs, St.seekj)
                     St.player = v.player
                     ui.viewers.add(key, v)
                 return v
@@ -2380,7 +3142,7 @@ def drop():
 def shut(*_):
     St.token += 1
     x = St.xdlg
-    if x is not None and not x.going:
+    if x is not None and not x.transitioning_out:
         x.dismiss()
     if St.pic is not None and St.pic.exists():
         St.pic.delete()
@@ -2390,9 +3152,10 @@ def shut(*_):
     St.snow = None
     St.scant = None
     St.root = St.status = St.step = St.bar = St.tlab = None
-    St.btn = St.stopic = None
+    St.strip = []
+    St.btn = St.stopic = St.astep = None
     St.playing = St.fin = False
-    if d is not None and not d.going:
+    if d is not None and not d.transitioning_out:
         d.dismiss()
 
 
@@ -2415,22 +3178,83 @@ def setbtn(on):
             St.dlg.rebase(q, 1.0 if on else 0.0)
 
 
-def over(msg='Finished. Press play to watch it again.'):
+BX = VX + 40
+BW = VW - 40 - 100
+BY = VY + 10
+
+
+def ctl():
+    d = St.dlg
+    if d is None or St.root is None or not St.root.exists():
+        return
+    old = list(St.strip)
+    for w in old:
+        if w.exists():
+            w.delete()
+    if St.bar is not None:
+        if St.bar in d.kids:
+            d.kids.remove(St.bar)
+        if St.bar.root.exists():
+            St.bar.root.delete()
+        old.extend(w for w, _, _ in St.bar.fx)
+    d.fx = [e for e in d.fx if e[0] not in old]
+    bg = d.fimg(texture=gettexture('white'), position=(VX, VY), size=(VW, BH), color=(0, 0, 0), opacity=0.55)
+    St.btn = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1), enable_sound=False, size=(28, 28), position=(VX + 6, VY + 4), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle)
+    St.stopic = d.fimg(texture=gettexture('white'), position=(VX + 15, VY + 13), size=(10, 10), color=(1, 1, 1), opacity=0.0)
+    St.bar = Bar(parent=d.root, position=(BX, BY), size=(BW, 16), color=(0.0, 0.47, 0.84))
+    d.kids.append(St.bar)
+    St.tlab = d.ftxt(position=(VX + VW - 8, VY + BH / 2), size=(0, 0), text='0:00 / 0:00', h_align='right', v_align='center', maxwidth=84, scale=0.7, color=(1, 1, 1))
+    St.strip = [bg, St.btn, St.stopic, St.tlab]
+    p = St.player
+    if p is not None and St.pic is not None and St.pic.exists():
+        St.bar.setval(1.0 if St.over else min(1.0, p.sd / max(1, p.np)))
+        textwidget(edit=St.tlab, text=f'{clk(p.sd * 8)} / {clk(p.np * 8)}')
+    St.bar.setbuf(1.0 if St.clip is not None else St.prog[0] if St.prog else 0.0)
+    St.bar.fade(d.fval)
+    setbtn(St.playing)
+
+
+def scrubfrac(x):
+    return max(0.0, min(1.0, (VX + x * VW - BX) / BW))
+
+
+def scrubto(x):
+    f = scrubfrac(x)
+    p = St.player
+    if St.bar is None or p is None:
+        return
+    St.bar.hold = True
+    St.bar.nubto(f)
+    St.bar.tipat(f, clk(f * p.np * 8))
+
+
+def seekgo(frac):
+    p = St.player
+    if p is None or St.clip is None or St.root is None or not St.root.exists():
+        return
+    St.seekj = p.seekframe(frac)
+    say(f'{St.note or HINT}\nSeeking ...')
+    apptimer(0.05, CallPartial(show, St.clip, St.secs, St.token))
+
+
+def over(msg='Finished.'):
     St.over = True
     St.playing = False
     setbtn(False)
     if St.pic is not None and St.pic.exists():
         imagewidget(edit=St.pic, opacity=0.0)
+    if St.player is not None:
+        St.player.oclear()
     St.bar.setval(1.0)
     St.snow = AppTimer(1 / 30, snow, repeat=True)
-    say(msg)
+    say(f'{St.note or HINT}\n{msg}')
 
 
 def halt():
     if St.player is not None:
         St.player.stop()
     St.bar.setval(min(1.0, (St.player.sd / max(1, St.player.np)) if St.player else 0.0))
-    over('Stopped. Press play to watch it again.')
+    over('Stopped.')
 
 
 def toggle():
@@ -2460,7 +3284,7 @@ def poll():
             St.fin = True
             St.bar.setval(1.0)
             textwidget(edit=St.tlab, text=f'{clk(p.np * 8)} / {clk(p.np * 8)}')
-            say('Playback finished.')
+            say(f'{St.note or HINT}\nPlayback finished.')
 
 
 def scanpoll():
@@ -2470,16 +3294,14 @@ def scanpoll():
     St.bar.setbuf(St.prog[0])
 
 
-def pick(v):
-    St.secs = int(v)
-
-
 def go():
     if St.root is None or not St.root.exists():
         return
     if St.clip is None:
         say('Still reading the replay ...')
         return
+    St.secs = St.step.read()
+    St.seekj = 0
     say('Getting the scene ready ...')
     apptimer(0.1, CallPartial(show, St.clip, St.secs, St.token))
 
@@ -2503,13 +3325,15 @@ def exp():
     if St.clip is None:
         say('still reading the replay ...')
         return
-    secs = St.secs
+    St.secs = secs = St.step.read()
+    clip = St.clip
+    act = St.acts[St.actidx] if St.acts and St.actidx < len(St.acts) else None
     default = f'Flashback {secs}s {strftime("%m-%d %H.%M.%S")}'
     xd = Dialog(
         title='Export',
         text='',
         alab='Export',
-        acall=CallPartial(xgo, secs, default),
+        acall=CallPartial(xgo, secs, default, clip, act),
         clab='Cancel',
         size=(400, 210),
         keep=True,
@@ -2528,7 +3352,7 @@ def exp():
     xd.tb.fade(xd.fval)
 
 
-def xgo(secs, default):
+def xgo(secs, default, clip, act):
     xd = St.xdlg
     if xd is None or St.xrun or not xd.root.exists():
         return
@@ -2544,7 +3368,9 @@ def xgo(secs, default):
     ev = Event()
     St.xev = ev
     St.xrun = True
-    Thread(target=xwork, args=(St.path, out, cut(St.clip, secs)[1], St.clip.size, ev, St.token), daemon=True).start()
+    ms = cut(clip, secs)[1] + (act.t0 if act is not None else 0)
+    until = (act.sid, act.nth) if act is not None and not act.cur else None
+    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until), daemon=True).start()
 
 
 def xgone():
@@ -2556,9 +3382,9 @@ def xgone():
     St.xev = None
 
 
-def xwork(src, out, ms, size, ev, tok):
+def xwork(src, out, ms, size, ev, tok, until=None):
     try:
-        xport(src, out, ms, size, ev)
+        xport(src, out, ms, size, ev, until)
         if ev.is_set():
             try:
                 remove(out)
@@ -2685,7 +3511,7 @@ def opn(*_):
             clab='Close',
             size=(WW, HH),
             keep=True,
-            rect=(16, 94, WW - 32, 34),
+            rect=(16, 52, WW - 32, 34),
             tscale=0.6,
             zoom=max(0.4, min(1.6, vw * 0.92 / WW, vh * 0.9 / HH)),
             onx=shut,
@@ -2694,22 +3520,30 @@ def opn(*_):
         St.root = dlg.root
         St.status = dlg.bodyw
         y = HH - 36 - 12 - 44
+        y2 = y - 52
         ink = (0.15, 0.15, 0.15)
-        dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Replay the last', h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
-        St.step = Stepper(parent=dlg.root, position=(170, y), size=(190, 44), value=St.secs, lo=1, hi=300, onv=pick)
+        dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Activity', h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
+        St.astep = ActPicker(dlg.root, ['Reading ...'], y - 8, position=(170, y), size=(WW - 186, 44), on_value_change=pickact)
+        dlg.kids.append(St.astep)
+        dlg.ftxt(position=(16, y2 + 22), size=(0, 0), text='Replay the last', h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
+        St.step = SecBox(dlg.root, hint='', position=(170, y2), size=(84, 44), clearable=False)
         dlg.kids.append(St.step)
-        dlg.ftxt(position=(372, y + 22), size=(0, 0), text='seconds', h_align='left', v_align='center', maxwidth=120, scale=0.9, color=ink)
+        dlg.ftxt(position=(266, y2 + 22), size=(0, 0), text='seconds', h_align='left', v_align='center', maxwidth=120, scale=0.9, color=ink)
         tv(dlg)
         St.snow = AppTimer(1 / 30, snow, repeat=True)
-        St.btn = dlg.fbtn(texture=gettexture('white'), color=(0.0, 0.0, 0.0), textcolor=(1, 1, 1, 1), enable_sound=False, size=(28, 28), position=(16, 60), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle)
-        St.stopic = dlg.fimg(texture=gettexture('white'), position=(25, 69), size=(10, 10), color=(1, 1, 1), opacity=0.0)
-        St.bar = Bar(parent=dlg.root, position=(52, 64), size=(WW - 160, 20), color=(0.0, 0.47, 0.84))
-        dlg.kids.append(St.bar)
-        St.tlab = dlg.ftxt(position=(WW - 16, 74), size=(0, 0), text='0:00 / 0:00', h_align='right', v_align='center', maxwidth=84, scale=0.7, color=ink)
+        St.strip = []
+        St.bar = St.btn = St.stopic = St.tlab = None
+        St.seekj = 0
         St.over = False
         St.path = join(get_replays_dir(), '__lastReplay.brp')
         St.note = ''
+        St.clip = None
+        St.acts = []
+        St.actidx = 0
+        St.cache = {}
+        St.size = 0
         St.prog = [0.0]
+        ctl()
         St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
         Thread(target=work, args=(St.path, St.token, St.prog), daemon=True).start()
     except Exception:
@@ -2737,12 +3571,78 @@ def fin(tok, res):
     if not clip.frames or clip.scene is None:
         say('Nothing to show yet: the last replay has no action in it.')
         return
+    St.acts = clip.acts
+    St.size = clip.size
+    if St.acts:
+        ci = next(i for i, a in enumerate(St.acts) if a.cur)
+        St.actidx = ci
+        St.cache[ci] = clip
+        St.astep.set([lab(a, i) for i, a in enumerate(St.acts)], ci)
+    else:
+        St.astep.set(['Current - ' + clk(clip.ms)], 0)
+    useclip(clip, 'of replay found')
+
+
+def lab(a, i):
+    return ('Current' if a.cur else f'Activity {i + 1}') + ' - ' + clk(a.dur)
+
+
+def useclip(clip, what):
     St.clip = clip
+    St.seekj = 0
     top = max(1, int(clip.ms / 1000))
-    St.step.hi = top
-    St.secs = min(St.secs, top)
-    St.step.setval(St.secs)
-    say(f'{top}s of replay found. Press play to watch it.')
+    St.secs = top
+    St.step.setmax(top)
+    St.bar.setval(0.0)
+    textwidget(edit=St.tlab, text='0:00 / 0:00')
+    say(f'{top}s {what}. Press play to watch it.')
+
+
+def pickact(idx, _):
+    ast = St.astep
+    if ast is None or not St.acts or idx == St.actidx:
+        return
+    if St.playing:
+        halt()
+    St.actidx = idx
+    c = St.cache.get(idx)
+    if c is not None:
+        useclip(c, 'in this activity')
+        return
+    St.clip = None
+    St.step.setmax(0)
+    St.prog = [0.0]
+    St.bar.setbuf(0.0)
+    St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
+    say('Reading this activity ...')
+    Thread(target=awork, args=(St.path, St.size, St.acts[idx], idx, St.token, St.prog), daemon=True).start()
+
+
+def awork(path, size, act, idx, tok, prog):
+    try:
+        res = ('ok', rd(path, size, prog, act))
+    except Exception as e:
+        res = ('err', f'{type(e).__name__}: {e}')
+    pushcall(lambda: afin(tok, idx, res), from_other_thread=True)
+
+
+def afin(tok, idx, res):
+    if tok != St.token or St.root is None or not St.root.exists():
+        return
+    ok = res[0] == 'ok' and res[1].frames and res[1].scene is not None
+    if ok:
+        St.cache[idx] = res[1]
+    if idx != St.actidx:
+        return
+    St.scant = None
+    if res[0] == 'err':
+        say(f'Could not read activity: {res[1]}')
+        return
+    St.bar.setbuf(1.0)
+    if not ok:
+        say('Nothing to show in this activity.')
+        return
+    useclip(res[1], 'in this activity')
 
 
 def show(clip, secs, tok):
@@ -2751,7 +3651,7 @@ def show(clip, secs, tok):
     try:
         drop()
         St.snow = None
-        viewer = Vwr(clip, secs)
+        viewer = Vwr(clip, secs, St.seekj)
         St.player = viewer.player
         St.vid = f'{KEY}|{tyid()}'
         app.ui_v1.viewers.add(St.vid, viewer)
@@ -2768,6 +3668,8 @@ def show(clip, secs, tok):
                 CharacterViewerDepiction(spaz=MARK)
             ),
         )
+        ctl()
+        viewer.player.golive()
         St.timer = AppTimer(0.1, poll, repeat=True)
         St.playing = True
         St.fin = False
