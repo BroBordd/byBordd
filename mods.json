@@ -528,6 +528,14 @@
         "mod_filename_base": "sorry"
     },
     {
+        "mod_name": "Spazbox",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
+        "mod_description": "Opens a window at startup with a big SceneViewer holding a bunch of\nrandomly placed spazzes and a Shuffle button that rebuilds the scene.\n\nTap a spaz: runs the action picked in the dropdown on it.\nSwipe anywhere: looks around (the camera turns).\nLong-press a spaz (the finger ring shrinks, then a gun cocks and the\nring jiggles back), then swipe: grabs it, it follows your finger (even\nup into the sky) until you let go, then it is flung with the swipe's\nspeed.\nAnalog (bottom left): flies the camera along wherever it is looking.\n\nThe scene is built the way bascenev1lib.characterviewer does it, and\nthe viewer is shown the way flashback.py does it (a character viewer\ndepiction whose live maker we hook).",
+        "api_version": 9,
+        "mod_filename_base": "spazbox"
+    },
+    {
         "mod_name": "Test Chess.",
         "mod_fancy_name": "N/A",
         "mod_version": "N/A",
