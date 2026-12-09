@@ -168,6 +168,14 @@
         "mod_filename_base": "ueye"
     },
     {
+        "mod_name": "AnimTab",
+        "mod_fancy_name": "Animated switches demo for the dev console",
+        "mod_version": "2.0",
+        "mod_description": "Big settings-style rows, each with an on/off switch that glides.\n\nHow it animates:\n- A switch's state is a float 'v' that chases its target (0 or 1) with\n  exponential smoothing, v += (target - v) * (1 - e^(-RATE*dt)). That is\n  a lerp that is independent of frame rate.\n- The knob stretches while it travels, and the colored fill grows behind\n  it, so one float drives the whole switch.\n- The 60 Hz ticker only runs while something is moving. Once every value\n  settles the tab goes fully static, and static means clickable.\n  (A refresh rebuilds all widgets, which kills a button's pressed state,\n  so a click can't land mid-glide. Glides are ~0.3s so you won't notice.)\n- Ticker has a lease: if refresh() stops being called (tab switched,\n  console closed, plugin reloaded) it stops itself.",
+        "api_version": 9,
+        "mod_filename_base": "bt"
+    },
+    {
         "mod_name": "Antikick",
         "mod_fancy_name": "No You Won't",
         "mod_version": "1.0",
