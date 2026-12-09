@@ -4089,6 +4089,12 @@ class FontMan(MainWindow):
 
 class byBordd(Plugin):
     def __init__(s): return makedirs(cdir(), exist_ok=True)
+    has_settings_ui = lambda s: True
+
+    def show_settings_ui(s, w):
+        mw = app.ui_v1.get_main_window()
+        if mw is not None and mw.main_window_has_control():
+            mw.main_window_replace(lambda: FontMan(w))
     def on_app_running(s): return teck(0.1, s.kang)
     def post_reload(s): return None
     def on_reload(s): return None

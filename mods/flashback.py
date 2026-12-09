@@ -38,7 +38,7 @@ from time import monotonic, strftime
 from struct import pack as spack, unpack_from
 from random import random
 from os.path import basename, exists, getsize, join
-from os import remove
+from os import remove, stat
 from math import asin, atan2, cos, degrees, radians, sin, sqrt, tan
 from logging import exception
 from collections import Counter
@@ -2161,10 +2161,13 @@ class Player:
         s.gt = [s.gt[i] + got[i] for i in range(3)]
 
 
+    PICK_MIN = 2.5
+    PICK_SLOPE = 0.15
+
     def spaz_at(s, x, y):
         d = s.ray(x, y)
         p = s.cp
-        best, bt = None, 1e9
+        best, bo = None, 1e9
         with s.v.context:
             for i, n in list(s.nodes.items()):
                 ty = s.types.get(i)
@@ -2179,12 +2182,12 @@ class Player:
                 for dy in (0.45, 0.0, -0.4):
                     v = (c[0] - p[0], c[1] + dy - p[1], c[2] - p[2])
                     t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2]
-                    if t <= 0.0 or t >= bt:
+                    if t <= 0.0:
                         continue
                     o = [v[j] - d[j] * t for j in range(3)]
                     off = sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2])
-                    if off < max(0.62, 0.045 * t):
-                        best, bt = i, t
+                    if off < max(s.PICK_MIN, s.PICK_SLOPE * t) and off < bo:
+                        best, bo = i, off
         return best
 
     def long_press(s, pr):
@@ -3494,8 +3497,20 @@ class St:
     acts = []
     actidx = 0
     cache = {}
+    sig = None
     astep = None
     size = 0
+
+
+KEEP = {}
+
+
+def fsig(path):
+    try:
+        st = stat(path)
+        return (st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
 
 
 def tyid():
@@ -4101,7 +4116,13 @@ def opn(*_):
         St.cache = {}
         St.size = 0
         St.prog = [0.0]
+        St.sig = fsig(St.path)
         ctl()
+        if (St.sig is not None and KEEP.get('sig') == St.sig
+                and KEEP.get('cur') in KEEP.get('cache', ())):
+            pushcall(CallPartial(cfin, St.token))
+            return
+        KEEP.clear()
         St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
         Thread(target=work, args=(St.path, St.token, St.prog), daemon=True).start()
     except Exception:
@@ -4131,14 +4152,36 @@ def fin(tok, res):
         return
     St.acts = clip.acts
     St.size = clip.size
+    ci = 0
     if St.acts:
         ci = next(i for i, a in enumerate(St.acts) if a.cur)
         St.actidx = ci
-        St.cache[ci] = clip
         St.astep.set([lab(a, i) for i, a in enumerate(St.acts)], ci)
     else:
         St.astep.set(['Current - ' + clk(clip.ms)], 0)
+    St.cache[ci] = clip
+    if St.sig is not None:
+        KEEP.update(sig=St.sig, acts=St.acts, size=St.size,
+                    cache=St.cache, cur=ci)
     useclip(clip, 'of replay found')
+
+
+def cfin(tok):
+    if tok != St.token or St.root is None or not St.root.exists():
+        return
+    St.scant = None
+    St.acts = KEEP['acts']
+    St.size = KEEP['size']
+    St.cache = KEEP['cache']
+    ci = KEEP['cur']
+    St.actidx = ci
+    clip = St.cache[ci]
+    St.bar.setbuf(1.0)
+    if St.acts:
+        St.astep.set([lab(a, i) for i, a in enumerate(St.acts)], ci)
+    else:
+        St.astep.set(['Current - ' + clk(clip.ms)], 0)
+    useclip(clip, 'of replay found (cached)')
 
 
 def lab(a, i):
@@ -4264,5 +4307,8 @@ def patch():
 
 
 class byBordd(Plugin):
+    has_settings_ui = lambda s: True
+    show_settings_ui = lambda s, w: opn()
+
     def on_app_running(s):
         patch()
