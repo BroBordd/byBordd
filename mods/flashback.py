@@ -845,7 +845,6 @@ NMG = {
 
 
 def cut(clip, a, b=None):
-    """Frame range for the clip [a, b] ms: (first frame, its time, end frame, end time)."""
     n = len(clip.ts)
     fi = bisect_left(clip.ts, max(0, a))
     fe = n if b is None or b >= clip.ms else bisect_left(clip.ts, b)
@@ -1971,7 +1970,6 @@ class Player:
         s.ctimer = AppTimer(1 / 60, s.cstep, repeat=True)
 
     def camsave(s):
-        """Camera state to carry over a seek (None if never moved by hand)."""
         if not s.man or s.cp is None:
             return None
         return {
@@ -2106,7 +2104,6 @@ class Player:
         pr, s.pr = s.pr, None
         if not pr or pr['drag'] or pr['lp']:
             return
-        # A single tap does nothing; two quick taps jump to the spot.
         now = monotonic()
         lt = s.ltap
         if (lt and now - lt['t'] < 0.45
@@ -2118,7 +2115,6 @@ class Player:
             s.ltap = {'t': now, 'x': pr['x'], 'y': pr['y']}
 
     def jump(s, pr):
-        """Double tap: a gentle hop toward the tapped spot."""
         d = s.ray(pr['x'], pr['y'])
         p = s.cp
         gy = s.ct[1]
@@ -2126,8 +2122,6 @@ class Player:
             k = (gy - p[1]) / d[1]
         else:
             k = sqrt(sum((s.ct[i] - p[i]) ** 2 for i in range(3)))
-        # Same stride as the old single-tap fly, easing off as we get
-        # close to the scene's center.
         b = s.cam or (-6.0, -3.0, -6.0, 6.0, 10.0, 6.0)
         c = ((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
         span = max(b[3] - b[0], b[5] - b[2], 6.0)
@@ -2139,7 +2133,6 @@ class Player:
         if s.follow is not None:
             s.unfollow('Stopped following (jumped).')
 
-    # -- Analog (stick value comes from the viewer) -------------------
 
     def padstep(s):
         v = s.padv
@@ -2155,8 +2148,6 @@ class Player:
         hi = (b[3] + span * 2, b[4] + span * 3, b[5] + span * 2)
         new = [min(max(s.gp[i] + mv[i], lo[i]), hi[i]) for i in range(3)]
         if s.follow is not None:
-            # Following: only the camera position moves, the target stays
-            # locked on the spaz. Don't fly through the target.
             dn = [new[i] - s.gt[i] for i in range(3)]
             dl = sqrt(dn[0] * dn[0] + dn[1] * dn[1] + dn[2] * dn[2])
             if dl < 1.5:
@@ -2169,10 +2160,8 @@ class Player:
         s.gp = new
         s.gt = [s.gt[i] + got[i] for i in range(3)]
 
-    # -- Spaz picking, following, flashing ----------------------------
 
     def spaz_at(s, x, y):
-        """Id of the spaz under a screen point, or None."""
         d = s.ray(x, y)
         p = s.cp
         best, bt = None, 1e9
@@ -2194,7 +2183,6 @@ class Player:
                         continue
                     o = [v[j] - d[j] * t for j in range(3)]
                     off = sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2])
-                    # Roughly a fixed size on screen, never smaller than a spaz.
                     if off < max(0.62, 0.045 * t):
                         best, bt = i, t
         return best
@@ -2216,9 +2204,6 @@ class Player:
                 name = str(n.name or '')
             except Exception:
                 pass
-        # Keep the heading and how far the spaz is from the camera (so the
-        # zoom stays put), but put the spaz in the middle; from here both
-        # position and target ride along with it.
         d = s._n([s.gt[k] - s.gp[k] for k in range(3)])
         dist = max(1.5, sqrt(sum((c[k] - s.gp[k]) ** 2 for k in range(3))))
         s.gt = list(c)
@@ -2262,7 +2247,6 @@ class Player:
         s.fpos = c
 
     def flash(s, i):
-        """Blink a spaz white a few times."""
         n = s.nodes.get(i)
         if n is None or i in s.flashed:
             return
@@ -2355,19 +2339,6 @@ class Widget:
 
 
 class Dropdown(Widget):
-    """
-    A pop-out selection menu with live overlay
-
-    parent: The current container
-    choices: List of options
-    selected_index: Starting choice
-    position: Where it sits
-    size: Header size
-    color: Box color
-    textcolor: Label color
-    accent_color: Accent color
-    on_value_change: Change callback/
-    """
 
     def __init__(
         self,
@@ -2655,7 +2626,6 @@ class Dropdown(Widget):
 
 
 class ActPicker(Dropdown):
-    """Dropdown that can be refilled, fades with its dialog, fits in it."""
 
     def __init__(self, parent, choices, room, **kw):
         super().__init__(parent, choices, **kw)
@@ -2707,7 +2677,6 @@ class ActPicker(Dropdown):
 
 
 class TextBox(Widget):
-    """Editable text input with a blinking selector (from bauiv1x)."""
 
     def __init__(self, parent, text='', hint='Write Something...', position=(0, 0), size=(300, 40), scale=1.0, clearable=True):
         super().__init__()
@@ -3051,13 +3020,12 @@ class Dialog(Widget):
 
 
 class Trim(Widget):
-    """Video-style trimmer: a rail with a pullable handle on each side of the clip."""
 
-    HW = 12.0       # handle width
-    HT = 30.0       # handle / frame height
-    CR = 4.0        # outer corner radius; the inner side stays square
-    FL = 2.0        # frame line thickness
-    MIN = 500.0     # shortest clip, ms
+    HW = 12.0
+    HT = 30.0
+    CR = 4.0
+    FL = 2.0
+    MIN = 500.0
     HC = (0.96, 0.96, 0.96)
     HOT = (0.45, 0.78, 1.0)
     GC = (0.2, 0.2, 0.2)
@@ -3099,15 +3067,14 @@ class Trim(Widget):
         cir = gettexture('circle')
         kw = dict(position=(0, 0), size=(0, 0))
         return [
-            self.fimg(texture=tex, color=self.HC, **kw),   # body (inner side, square)
-            self.fimg(texture=tex, color=self.HC, **kw),   # outer edge strip
-            self.fimg(texture=cir, color=self.HC, **kw),   # outer corner, top
-            self.fimg(texture=cir, color=self.HC, **kw),   # outer corner, bottom
-            self.fimg(texture=tex, color=self.GC, **kw),   # grip
+            self.fimg(texture=tex, color=self.HC, **kw),
+            self.fimg(texture=tex, color=self.HC, **kw),
+            self.fimg(texture=cir, color=self.HC, **kw),
+            self.fimg(texture=cir, color=self.HC, **kw),
+            self.fimg(texture=tex, color=self.GC, **kw),
         ]
 
     def tx(self, ms):
-        # x of a moment on the rail, measured at a handle's inner edge
         return self.HW + ms / self.T * self.use
 
     def place(self, h, x0, left, col):
@@ -3161,7 +3128,6 @@ class Trim(Widget):
         return px
 
     def setval(self, value):
-        # playback position, 0..1 inside the picked clip
         self.val = value
         if not self.hold:
             self.drawval()
@@ -3174,7 +3140,6 @@ class Trim(Widget):
         imagewidget(edit=self.buf, size=(self.use * max(0.0, min(1.0, value)), self.HT - 2 * self.FL))
 
     def hit(self, px):
-        # 'a' / 'b': a handle was grabbed; 'seek': inside the clip; None: elsewhere
         if self.T <= 0:
             return None
         lx = px - self.ox
@@ -3192,7 +3157,6 @@ class Trim(Widget):
         return None
 
     def drag(self, mode, px):
-        # moves the grabbed handle; returns (its time in ms, x to show the time at)
         lx = px - self.ox - self.grab
         mn = min(self.MIN, self.T / 2)
         if mode == 'a':
@@ -3224,14 +3188,12 @@ BH = 36
 WW, HH = 560, 577
 VX, VY, VW, VH = 16, 90, 528, 297 + BH
 
-# Analog: sized like the vanilla joystick (base D, thumb D/2, travel 0.3 D).
 PAD_D = 84.0
 PAD_C = (VX + 18 + PAD_D / 2, VY + BH + 14 + PAD_D / 2)
 PAD_TRAVEL = 0.3 * PAD_D
 
 
 class Strip(Base):
-    """Input only: lets the trim handles be pulled before there is a picture."""
 
     def __init__(s):
         s.sv = SceneViewer(32, 32)
@@ -3299,10 +3261,8 @@ class Vwr(Base):
     pad_base = None
     pad_thumb = None
 
-    # -- Analog -------------------------------------------------------
 
     def pad_make(s):
-        """Draw the analog (vanilla joystick look) into the dialog."""
         tex = gettexture('circle')
         s.pad_base = imagewidget(
             parent=St.root,
@@ -3359,7 +3319,6 @@ class Vwr(Base):
             except Exception:
                 pass
 
-    # -- Finger ring --------------------------------------------------
 
     def ring_down(s, x, y):
         c = (VX + min(max(x, 0.0), 1.0) * VW, VY + min(max(y, 0.0), 1.0) * VH)
@@ -3383,7 +3342,6 @@ class Vwr(Base):
             s.rg['d'] = -1
 
     def ring_long(s):
-        """The long press completed: the ring jiggles back to full size."""
         if s.rg is not None:
             s.rg['spring'] = True
             s.rg['v'] = 0.0
@@ -3412,7 +3370,6 @@ class Vwr(Base):
             r['v'] = (r['v'] + (1.0 - r['s']) * 0.16) * 0.8
             r['s'] += r['v']
         elif r['d'] > 0 and pr and not pr['drag'] and not pr['lp']:
-            # Slowly shrink in while the long press builds up.
             p = min(1.0, (monotonic() - pr['t']) / s.player.LONG)
             e = p * p * (3.0 - 2.0 * p)
             r['s'] += (1.0 - 0.45 * e - r['s']) * 0.35
@@ -3640,13 +3597,11 @@ HINT = 'Drag: look. Analog: fly. Long press a spaz: follow it (elsewhere: stop).
 
 
 def say(text=''):
-    # Line 1 is always the control hint; line 2 is the latest event notice.
     if St.status is not None and St.status.exists():
         textwidget(edit=St.status, text=f'{HINT}\n{text}')
 
 
 def notice(msg, secs=3.0):
-    """An event notice: shown on line 2 for a few seconds."""
     St.evt = (msg, monotonic() + secs)
     say(msg)
 
