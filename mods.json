@@ -339,7 +339,7 @@
         "mod_name": "Flashback v1.0.0 - Clip That!",
         "mod_fancy_name": "N/A",
         "mod_version": "N/A",
-        "mod_description": "Adds a button to pause menu to play or export clips from your last replay.",
+        "mod_description": "Adds a button to pause menu to play or export a trimmed clip from your last replay.",
         "api_version": 9,
         "mod_filename_base": "flashback"
     },
