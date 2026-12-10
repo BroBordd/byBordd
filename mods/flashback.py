@@ -13,16 +13,16 @@ from bauiv1 import _commonassets
 from bauiv1lib.ingamemenu import InGameMenuWindow
 from bauiv1 import (
     CallPartial, SpecialChar, Viewer as Base, buttonwidget,
-    columnwidget, containerwidget, get_special_widget, get_string_width,
-    get_virtual_screen_size, getsound,
+    columnwidget, containerwidget, get_special_widget, get_string_height,
+    get_string_width, get_virtual_screen_size, getsound,
     gettexture, imagewidget, screenmessage, textwidget,
 )
 from bauiv1 import getmesh as uimesh
 from bauiv1 import apmeshget as uiapmesh, aptextureget as uiaptex
 from bascenev1 import getsound as ssound, gettexture as stex
 from bascenev1 import (
-    Material, SceneViewer, SpazDef, Timer, getcollisionmesh, getmesh,
-    newnode, time,
+    Material, SceneViewer, SpazDef, Timer, get_chat_messages,
+    getcollisionmesh, getmesh, newnode, time,
 )
 from bacommon.depiction import (
     CharacterViewerDepiction, Depiction, DepictionTypeID,
@@ -44,7 +44,12 @@ from math import asin, atan2, cos, degrees, radians, sin, sqrt, tan
 from logging import exception
 from collections import Counter
 from collections.abc import Callable
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from array import array
+try:
+    from bauiv1 import warm_up_string_measure
+except ImportError:
+    warm_up_string_measure = None
 plugman = dict(
     plugin_name="flashback",
     description=(
@@ -113,11 +118,41 @@ TIMED = {
 }
 
 
+SLID = tuple(n for t, n in TIMED if t == 'spaz')
 SKT = {'null', 'sessionglobals', 'localdisplay', 'depictiondisplay', 'player'}
 SKIP = object()
 
 
 BTNK = 0.925
+
+SWK = [
+    {'suppress_warning': True, 'suppress_logic_thread_warning': True},
+    {'suppress_warning': True},
+]
+
+
+def sw(text):
+    while True:
+        try:
+            return get_string_width(text, **SWK[0])
+        except TypeError:
+            if len(SWK) > 1:
+                SWK.pop(0)
+                continue
+        except Exception:
+            pass
+        return len(text) * 9.0
+
+
+def shh(text):
+    kw = SWK[0]
+    try:
+        return get_string_height(text, **kw)
+    except Exception:
+        try:
+            return get_string_height(text, suppress_warning=True)
+        except Exception:
+            return 28.0
 
 
 def bfit(x, w):
@@ -578,6 +613,11 @@ NEAR = 0.25
 FAR = 3.0
 LEAD = 0.06
 UPMIN = 0.6
+HOLD = 0.12
+
+
+def cuelen(text):
+    return int(min(8.0, max(3.0, 2.0 + len(text) * 0.06)) * 125)
 
 
 def vint(b, p):
@@ -649,8 +689,112 @@ def dcorr(b):
     return out
 
 
+CHATCAP = 4000
+FLUSHCAP = 30000
+CHATW = 10.0
+
+
+class Chat:
+    ev = []
+    fs = []
+    sv = None
+    sz = -1
+    path = None
+    timer = None
+
+
+def added(a, b):
+    if a == b:
+        return []
+    for k in range(min(len(a), len(b)), 0, -1):
+        if a[-k:] == b[:k]:
+            return b[k:]
+    return list(b)
+
+
+def warm(text):
+    if warm_up_string_measure is not None:
+        try:
+            warm_up_string_measure(text)
+        except Exception:
+            pass
+
+
+def chatpoll():
+    now = monotonic()
+    try:
+        ch = list(get_chat_messages())
+    except Exception:
+        ch = None
+    if ch is not None:
+        if Chat.sv is None:
+            Chat.sv = ch
+        else:
+            new = added(Chat.sv, ch)
+            Chat.sv = ch
+            for t in new:
+                Chat.ev.append((now, t))
+                warm(t)
+            if len(Chat.ev) > CHATCAP:
+                del Chat.ev[:len(Chat.ev) - CHATCAP]
+    try:
+        if Chat.path is None:
+            Chat.path = join(get_replays_dir(), '__lastReplay.brp')
+        z = getsize(Chat.path)
+    except Exception:
+        z = -1
+    if z != Chat.sz:
+        if z < Chat.sz:
+            del Chat.fs[:]
+        if z > 0:
+            Chat.fs.append((now, z))
+            if len(Chat.fs) > FLUSHCAP:
+                del Chat.fs[:len(Chat.fs) - FLUSHCAP]
+        Chat.sz = z
+
+
+def chatmap(S, ntot, t0, ms):
+    ev = list(Chat.ev)
+    if not ev or S.get('tr') is None:
+        return []
+    co, ck = S['co'], S['ct']
+    pts = [(S['tr'], S['t'])]
+    for m, z in list(Chat.fs):
+        if z > ntot:
+            continue
+        j = bisect_right(co, z) - 1
+        if j >= 0:
+            pts.append((m, ck[j]))
+    pts.sort()
+    wl = [p[0] for p in pts]
+    off = [p[0] * 1000.0 - p[1] for p in pts]
+    out = []
+    for m, text in ev:
+        lo = bisect_left(wl, m - CHATW)
+        hi = bisect_right(wl, m + CHATW)
+        if hi > lo:
+            o = min(off[lo:hi])
+        else:
+            j = bisect_left(wl, m)
+            c = [x for x in (j - 1, j) if 0 <= x < len(pts)]
+            o = off[min(c, key=lambda x: abs(wl[x] - m))]
+        rel = m * 1000.0 - o - t0
+        if -300.0 <= rel <= ms + 300.0:
+            out.append((min(max(rel, 0.0), float(ms)), text))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def nsteps(ops, sid):
+    return sum(1 for o, x in ops if o in (1, 65) and x[0] == sid)
+
+
 class Clip:
     def __init__(s):
+        s.tr = None
+        s.tabs = 0
+        s.chat = []
+        s.cum = [0]
         s.ver = 0
         s.frames = []
         s.ts = []
@@ -694,7 +838,8 @@ def okst(S, d):
 
 def newscan(p):
     return {'pos': p, 'live': {}, 'count': Counter(), 'lives': [],
-            'fg': None, 'lad': None, 't': 0, 'dead': False}
+            'fg': None, 'lad': None, 't': 0, 'dead': False,
+            'co': array('q'), 'ct': array('q'), 'tr': None}
 
 
 def scan(d, S, prog=None, ev=None):
@@ -703,6 +848,7 @@ def scan(d, S, prog=None, ev=None):
     mark = [prev]
     live, count, lives = S['live'], S['count'], S['lives']
     fg, lad, t = S['fg'], S['lad'], S['t']
+    co, ck = S['co'], S['ct']
     cut = False
     for s in (() if S['dead'] else records(d, prev, mark)):
         if ev is not None and ev.is_set():
@@ -710,6 +856,9 @@ def scan(d, S, prog=None, ev=None):
             break
         st = prev
         prev = mark[0]
+        if not ck or t - ck[-1] >= 50:
+            co.append(st)
+            ck.append(t)
         if prog is not None:
             prog[0] = 0.9 * mark[0] / total
         try:
@@ -752,6 +901,9 @@ def scan(d, S, prog=None, ev=None):
                             fg = e
             except Exception:
                 continue
+    if not ck or ck[-1] != t:
+        co.append(prev)
+        ck.append(t)
     S.update(pos=prev, fg=fg, lad=lad, t=t, fp=fprint(d, prev))
     if cut:
         return None
@@ -1063,6 +1215,18 @@ def build(P, d, hdr, acts, act, cap):
         clip.scene = act.sid
     else:
         clip.scene = P['scene'] if P['scene'] is not None else P['lad']
+    sid = clip.scene
+    cum = P.get('cum')
+    if cum is None or P.get('csid') != sid:
+        cum = P['cum'] = [0]
+        P['csid'] = sid
+    fr = P['frames']
+    for i in range(len(cum) - 1, len(fr)):
+        cum.append(cum[-1] + nsteps(fr[i][1], sid))
+    c = list(cum)
+    if P['cur']:
+        c.append(c[-1] + nsteps(P['cur'], sid))
+    clip.cum = c
     return clip
 
 
@@ -1078,6 +1242,7 @@ def rd(path, cap=MAXB, prog=None, act=None, jump=True, ev=None):
 def rdl(path, cap, prog, act, jump, ev):
     with open(path, 'rb') as f:
         d = f.read(cap)
+    tread = monotonic()
     hdr = header(d)
     p = hdr[2]
     acts = None
@@ -1090,6 +1255,7 @@ def rdl(path, cap, prog, act, jump, ev):
         acts = scan(d, S, prog, ev)
         if acts is None:
             return None
+        S['tr'] = tread
         act = next((x for x in acts if x.cur), None)
         if act is not None:
             base = 0.9
@@ -1106,6 +1272,13 @@ def rdl(path, cap, prog, act, jump, ev):
     clip = build(P, d, hdr, acts, act, cap)
     if act is not None and act.cur and P['start'] != p and not clip.frames:
         return rdl(path, cap, prog, None, False, ev)
+    S = RET.get('S')
+    if S is not None and S.get('tr') is not None:
+        clip.tr, clip.tabs = S['tr'], S['t']
+        try:
+            clip.chat = chatmap(S, len(d), act.t0 if act is not None else 0, clip.ms)
+        except Exception:
+            exception('chat')
     if prog is not None:
         prog[0] = 1.0
     return clip
@@ -1153,14 +1326,93 @@ def refs(a):
     return (a[4],) if a[2] == 'i' else (a[4] if a[2] == 'ids' else ())
 
 
-def xport(src, out, ms, size=None, cancel=None, until=None, endms=None):
+XTS = 1.0
+XPAD = 15.6
+XPADY = 7.8
+XGAP = 6.7
+XBASE = 70.0
+XMAXW = 900.0
+XTEX = 960
+XIDS = list(range(9999, 9899, -1))
+
+
+def subplan(chat, t0):
+    lh = shh('A') * XTS
+    lim = (XMAXW - 2 * XPAD) / XTS
+    plan = []
+    for rel, text in chat[:300]:
+        lines = balance(text, lim)
+        if not lines:
+            continue
+        lw = [sw(x) for x in lines]
+        a = rel + t0
+        plan.append({
+            'a': a, 'b': a + cuelen(text) * 8.0, 'lines': lines, 'lw': lw, 'lh': lh,
+            'bw': max(lw) * XTS + 2 * XPAD, 'h': len(lines) * lh + 2 * XPADY,
+        })
+    return plan
+
+
+def subev(plan, sid, ms):
+    ev = []
+    for c in plan:
+        if c['b'] <= ms:
+            continue
+        ev.append((max(c['a'], ms), 1, c))
+        ev.append((c['b'], 0, c))
+    ev.sort(key=lambda x: (x[0], x[1]))
+    pool = list(XIDS)
+    live = []
+    out = []
+    if ev:
+        out.append((ms, [tcmd(11, sid, XTEX, 5) + b'white']))
+    for t, on, c in ev:
+        if not on:
+            if 'ids' in c:
+                out.append((t, [tcmd(7, i) for i in c['ids']]))
+                pool = c['ids'][::-1] + pool
+                live.remove(c)
+            continue
+        need = 1 + len(c['lines'])
+        if len(pool) < need:
+            continue
+        c['ids'] = [pool.pop(0) for _ in range(need)]
+        y = 0.0
+        for o in live:
+            y = max(y, o['y'] + o['h'] + XGAP)
+        c['y'] = y
+        live.append(c)
+        i0 = c['ids'][0]
+        cs = [
+            tcmd(4, sid, 11, i0), tcmd(23, i0, 8, 1),
+            tflt(i0, 0, (c['bw'], c['h'])), tflt(i0, 1, (0.0, XBASE + y + c['h'] / 2)),
+            tflt(i0, 3, (0.03, 0.03, 0.03)), tnum(i0, 2, 0.75),
+            tstr(i0, 12, 'bottomCenter'), tcmd(33, i0, 13, XTEX), tcmd(5, i0),
+        ]
+        n = len(c['lines'])
+        for k, (line, w) in enumerate(zip(c['lines'], c['lw'])):
+            q = c['ids'][1 + k]
+            cy = XBASE + y + XPADY + (n - 1 - k + 0.5) * c['lh']
+            cs += [
+                tcmd(4, sid, 9, q), tstr(q, 5, '\x01' + line), tflt(q, 8, (1.0, 1.0, 1.0, 1.0)),
+                tnum(q, 3, XTS), tflt(q, 4, (0.0, cy, 0.0)), tstr(q, 12, 'center'),
+                tstr(q, 13, 'center'), tstr(q, 14, 'center'), tstr(q, 15, 'bottom'),
+                tnum(q, 18, w + 16), tnum(q, 19, 0.0), tnum(q, 20, 1.0), tcmd(5, q),
+            ]
+        out.append((t, cs))
+    return out
+
+
+def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True):
     with open(src, 'rb') as f:
         d = f.read(size) if size else f.read()
     p = header(d)[2]
     its = []
+    tl = []
     t = 0
     fin = False
     seen = 0
+    tag = Tagger()
     for r in records(d, p):
         if cancel is not None and cancel.is_set():
             raise InterruptedError
@@ -1171,7 +1423,8 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None):
         if not raw:
             continue
         if raw[0] == 1:
-            for c in cmds(raw):
+            bf, af = tag.scan(raw) if keys else ((), ())
+            for c in list(bf) + list(cmds(raw)) + list(af):
                 for cc in expand(c) if c[0] in (67, 68) else (c,):
                     try:
                         op, a = parse(cc)
@@ -1184,6 +1437,7 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None):
                             fin = True
                             break
                     its.append((1, bytes(cc), op, a, t < ms))
+                    tl.append(t)
                     if op in (0, 65):
                         t += a[0] if op == 0 else a[1]
                         if endms is not None and t >= endms:
@@ -1193,6 +1447,7 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None):
                     break
         else:
             its.append((2, bytes(r), raw, None, t < ms))
+            tl.append(t)
         if fin:
             break
     cut = next((i for i, x in enumerate(its) if not x[4]), len(its))
@@ -1327,8 +1582,20 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None):
     for r in corr:
         o += frame(r)
     w = []
-    for x in its[cut:]:
+    sev = subev(plan, sid, ms) if plan and sid is not None else []
+    si = 0
+    ready = sid in scur
+    gone = False
+    for ix, x in enumerate(its[cut:], cut):
         if x[0] == 1:
+            while ready and not gone and si < len(sev) and sev[si][0] <= tl[ix]:
+                w.extend(sev[si][1])
+                si += 1
+            if x[3] is not None and x[2] in (2, 3) and x[3][0] == sid:
+                if x[2] == 2:
+                    ready, gone = True, False
+                else:
+                    gone = True
             if x[2] == 5 and cur0.get(x[3][0]) in ctor:
                 w.extend(ctor.pop(cur0[x[3][0]]).values())
             w.append(x[1])
@@ -1600,6 +1867,20 @@ class Player:
                     for _, fr in clip.frames[fi:fe]]
         s.fi = fi
         s.fe = fe
+        s.cues = []
+        cm = clip.cum
+        if clip.chat and len(cm) == len(clip.frames) + 1:
+            base = cm[min(fi, len(cm) - 1)]
+            for rel, text in clip.chat:
+                k = min(max(bisect_right(clip.ts, rel) - 1, 0), len(cm) - 1)
+                s.cues.append((cm[k] - base, text))
+            s.cues.sort(key=lambda c: c[0])
+        s.paused = False
+        s.zg = {}
+        s.pin = {}
+        s.yaw = {}
+        s.ptimer = None
+        s.pt0 = 0.0
         fj = min(fe, fi + max(0, seek))
         s.pre = [o for _, fr in clip.frames[:fj] for o in fr]
         s.ops = [o for _, fr in clip.frames[fj:fe] for o in fr]
@@ -1690,8 +1971,114 @@ class Player:
     def stop(s):
         s.timer = None
         s.ctimer = None
+        s.ptimer = None
         s.done = True
         s.oclear()
+
+    def active(s):
+        sd = s.sd
+        out = []
+        for i, (st, text) in enumerate(s.cues):
+            if st > sd:
+                break
+            if sd < st + cuelen(text):
+                out.append(i)
+        return out
+
+    def pause(s):
+        if s.paused or s.done:
+            return
+        s.paused = True
+        with s.v.context:
+            s.pt0 = time() * 1000.0
+        s.calm()
+        s.freeze()
+        s.ptimer = AppTimer(1 / 30, s.hold, repeat=True)
+
+    def freeze(s):
+        s.zg.clear()
+        s.pin.clear()
+        with s.v.context:
+            for i, n in list(s.nodes.items()):
+                ty = s.types.get(i)
+                if ty is None or isinstance(n, Ovl):
+                    continue
+                name = NT[ty][0]
+                try:
+                    if not n.exists():
+                        continue
+                    if name == 'globals':
+                        g = tuple(n.gravity)
+                        n.gravity = (0.0, 0.0, 0.0)
+                        s.zg[i] = g
+                    elif name in ('prop', 'bomb'):
+                        n.velocity = (0.0, 0.0, 0.0)
+                    elif name == 'spaz':
+                        yaw = s.yaw.get(i)
+                        if yaw is None or n.dead or n.knockout > 0.1:
+                            continue
+                        hn = n.hold_node
+                        if hn is not None and hn.exists():
+                            continue
+                        s.pin[i] = (tuple(n.torso_position), yaw)
+                except Exception as e:
+                    s.err('freeze', e)
+        s.hold()
+
+    def hold(s):
+        if not s.paused:
+            s.ptimer = None
+            return
+        with s.v.context:
+            for i, (tp, yaw) in list(s.pin.items()):
+                n = s.nodes.get(i)
+                try:
+                    if n is None or not n.exists():
+                        s.pin.pop(i, None)
+                        continue
+                    c = n.torso_position
+                    if (c[0] - tp[0]) ** 2 + (c[1] - tp[1]) ** 2 + (c[2] - tp[2]) ** 2 > HOLD * HOLD:
+                        n.handlemessage('stand', tp[0], tp[1] - STAND + DROP, tp[2], yaw)
+                except Exception as e:
+                    s.err('hold', e)
+
+    def resume(s):
+        if not s.paused:
+            return
+        s.paused = False
+        s.ptimer = None
+        s.pin.clear()
+        with s.v.context:
+            for i, g in s.zg.items():
+                n = s.nodes.get(i)
+                try:
+                    if n is not None and n.exists():
+                        n.gravity = g
+                except Exception as e:
+                    s.err('thaw', e)
+            dl = int(round(time() * 1000.0 - s.pt0))
+        s.zg.clear()
+        if dl > 0:
+            s.slide(dl)
+
+    def slide(s, dl):
+        s.shift += dl
+        with s.v.context:
+            for i, n in list(s.nodes.items()):
+                ty = s.types.get(i)
+                if ty is None or isinstance(n, Ovl):
+                    continue
+                name = NT[ty][0]
+                try:
+                    if name == 'animcurve':
+                        n.offset = float(n.offset) + dl
+                    elif name == 'spaz':
+                        for k in SLID:
+                            v = getattr(n, k)
+                            if isinstance(v, int) and not isinstance(v, bool) and v != 0:
+                                setattr(n, k, v + dl)
+                except Exception as e:
+                    s.err('slide', e)
 
     def golive(s):
         s.live = True
@@ -1715,9 +2102,10 @@ class Player:
         ovs = [n for n in s.nodes.values() if isinstance(n, Ovl)]
         if not ovs:
             return
-        with s.v.context:
-            for n in ovs:
-                n.pull()
+        if not s.paused:
+            with s.v.context:
+                for n in ovs:
+                    n.pull()
         for n in ovs:
             try:
                 n.paint(s, root)
@@ -1757,7 +2145,7 @@ class Player:
                     s.err('calm', e)
 
     def tick(s):
-        if s.done:
+        if s.done or s.paused:
             return
         ops = s.ops
         n = len(ops)
@@ -1780,7 +2168,7 @@ class Player:
 
     def status(s):
         bad = sum(s.errs.values())
-        a = f'{"Finished" if s.done else "Playing"} {s.sd * 0.008:.1f}s of {s.np * 0.008:.1f}s'
+        a = f'{"Finished" if s.done else "Paused" if s.paused else "Playing"} {s.sd * 0.008:.1f}s of {s.np * 0.008:.1f}s'
         if s.speed < 0.95:
             a += f'  (recorded in slow motion, {s.speed:.2f}x)'
         if s.flat:
@@ -1891,6 +2279,8 @@ class Player:
         n = s.nodes.pop(i, None)
         s.pend.pop(i, None)
         s.fc.pop(i, None)
+        s.yaw.pop(i, None)
+        s.pin.pop(i, None)
         s.skip.discard(i)
         s.types.pop(i, None)
         if s.cq:
@@ -2101,6 +2491,9 @@ class Player:
                 return
             (x, y, z), (w, qx, qy, qz), lv = t[0], t[1], t[2]
             up = 1.0 - 2.0 * (qx * qx + qz * qz)
+            yaw = degrees(atan2(2 * (w * qy + qx * qz),
+                                1 - 2 * (qy * qy + qx * qx)))
+            s.yaw[nid] = yaw
             if not force and nid in s.placed:
                 try:
                     with s.v.context:
@@ -2117,8 +2510,6 @@ class Player:
                     return
                 if e2 <= FAR ** 2 and s.busy(n, up):
                     return
-            yaw = degrees(atan2(2 * (w * qy + qx * qz),
-                                1 - 2 * (qy * qy + qx * qx)))
             lead = 0.0 if force else LEAD
             with s.v.context:
                 n.handlemessage(
@@ -2583,7 +2974,8 @@ class Widget:
 
     def fbtn(self, **kw):
         w = buttonwidget(parent=self.root, **kw)
-        self.fx.append([w, 'b', kw.get('textcolor', (1.0, 1.0, 1.0, 1.0))])
+        self.fx.append([w, 'b', kw.get('textcolor', (1.0, 1.0, 1.0, 1.0)),
+                        kw.get('opacity', 1.0)])
         return w
 
     def rebase(self, w, color):
@@ -2592,14 +2984,16 @@ class Widget:
                 e[2] = color
 
     def fade(self, f):
-        for w, k, b in self.fx:
+        for e in self.fx:
+            w, k, b = e[0], e[1], e[2]
             if not w.exists():
                 continue
             if k == 'i':
                 imagewidget(edit=w, opacity=b * f)
             elif k == 'b':
                 a = b[3] if len(b) > 3 else 1.0
-                buttonwidget(edit=w, opacity=f, textcolor=(b[0], b[1], b[2], a * f))
+                buttonwidget(edit=w, opacity=(e[3] if len(e) > 3 else 1.0) * f,
+                             textcolor=(b[0], b[1], b[2], a * f))
             else:
                 a = b[3] if len(b) > 3 else 1.0
                 textwidget(edit=w, color=(b[0], b[1], b[2], a * f))
@@ -3051,8 +3445,7 @@ class TextBox(Widget):
         return textwidget(query=self.engine) if self.root.exists() else self.text
 
     def update_blinker_pos(self):
-        text_w = get_string_width(self.text, suppress_warning=True) * \
-            self.scale if self.text else 0.0
+        text_w = sw(self.text) * self.scale if self.text else 0.0
         max_visual_w = self.max_text_w * self.scale
         cx = min(self.pad_left + text_w + 1.5, self.pad_left + max_visual_w)
         imagewidget(edit=self.blinker, position=(cx, self.cursor_y))
@@ -3307,9 +3700,13 @@ class Trim(Widget):
     CR = 4.0
     FL = 2.0
     MIN = 500.0
+    OP = 0.7
     HC = (0.96, 0.96, 0.96)
     HOT = (0.45, 0.78, 1.0)
     GC = (0.2, 0.2, 0.2)
+    RAIL = (0.2, 0.2, 0.2)
+    BUF = (0.5, 0.5, 0.5)
+    SEL = (0.0, 0.27, 0.5)
 
     def __init__(self, parent, size, position, color):
         super().__init__()
@@ -3320,39 +3717,41 @@ class Trim(Widget):
         self.use = size[0] - 2 * self.HW
         self.T = self.a = self.b = 0.0
         self.val = 0.0
+        self.bufv = 0.0
         self.hold = False
         self.act = None
         self.grab = 0.0
         self.tipon = False
         self.root = containerwidget(parent=parent, size=size, background=False, position=position)
         tex = gettexture('white')
-        hh = self.HT - 2 * self.FL
-        self.rail = self.fimg(texture=tex, position=(self.HW, self.FL),
-                              size=(self.use, hh), color=(0.06, 0.06, 0.06))
-        self.buf = self.fimg(texture=tex, position=(self.HW, self.FL),
-                             size=(0, hh), color=(0.42, 0.42, 0.42))
-        self.sel = self.fimg(texture=tex, position=(0, self.FL), size=(0, 0), color=(0.0, 0.27, 0.5))
-        self.fill = self.fimg(texture=tex, position=(0, self.FL), size=(0, 0), color=color)
-        self.top = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=self.HC)
-        self.bot = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=self.HC)
-        self.hrim = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=(0.05, 0.05, 0.05))
-        self.head = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=(1, 1, 1))
+
+        def seg(c, op=self.OP):
+            return self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=c, opacity=op)
+
+        self.ld = seg(self.RAIL)
+        self.lg = seg(self.BUF)
+        self.rd = seg(self.RAIL)
+        self.rg = seg(self.BUF)
+        self.sel = seg(self.SEL)
+        self.fill = seg(color)
+        self.top = seg(self.HC)
+        self.bot = seg(self.HC)
+        self.head = seg((1, 1, 1))
         self.hl = self.mkhandle()
         self.hr = self.mkhandle()
         self.tbg = self.fimg(texture=tex, position=(0, 0), size=(0, 0), color=(0, 0, 0), opacity=0.75)
         self.ttx = self.ftxt(position=(0, 0), size=(0, 0), text='', h_align='center',
                              v_align='center', maxwidth=56, scale=0.7, color=(1, 1, 1))
+        self.layout()
 
     def mkhandle(self):
         tex = gettexture('white')
-        cir = gettexture('circle')
-        kw = dict(position=(0, 0), size=(0, 0))
+        kw = dict(texture=tex, position=(0, 0), size=(0, 0), opacity=self.OP)
         return [
-            self.fimg(texture=tex, color=self.HC, **kw),
-            self.fimg(texture=tex, color=self.HC, **kw),
-            self.fimg(texture=cir, color=self.HC, **kw),
-            self.fimg(texture=cir, color=self.HC, **kw),
-            self.fimg(texture=tex, color=self.GC, **kw),
+            self.fimg(color=self.HC, **kw),
+            self.fimg(color=self.HC, **kw),
+            self.fimg(color=self.HC, **kw),
+            self.fimg(color=self.GC, **kw),
         ]
 
     def tx(self, ms):
@@ -3360,19 +3759,41 @@ class Trim(Widget):
 
     def place(self, h, x0, left, col):
         w, t, r = self.HW, self.HT, self.CR
+        e = 1.5
         if left:
-            mx, sx, cx = x0 + r, x0, x0
+            ax, bx, cx = x0 + r, x0 + e, x0
         else:
-            mx, sx, cx = x0, x0 + w - r, x0 + w - 2 * r
-        imagewidget(edit=h[0], position=(mx, 0), size=(w - r, t), color=col)
-        imagewidget(edit=h[1], position=(sx, r), size=(r, t - 2 * r), color=col)
-        imagewidget(edit=h[2], position=(cx, t - 2 * r), size=(2 * r, 2 * r), color=col)
-        imagewidget(edit=h[3], position=(cx, 0), size=(2 * r, 2 * r), color=col)
-        imagewidget(edit=h[4], position=(x0 + w / 2 - 1, (t - 14) / 2), size=(2, 14))
+            ax, bx, cx = x0, x0 + w - r, x0 + w - e
+        imagewidget(edit=h[0], position=(ax, 0), size=(w - r, t), color=col)
+        imagewidget(edit=h[1], position=(bx, 1), size=(r - e, t - 2), color=col)
+        imagewidget(edit=h[2], position=(cx, r), size=(e, t - 2 * r), color=col)
+        imagewidget(edit=h[3], position=(x0 + w / 2 - 1, (t - 14) / 2), size=(2, 14))
 
     def hide(self):
-        for w in (self.sel, self.fill, self.top, self.bot, self.hrim, self.head, *self.hl, *self.hr):
+        for w in (self.sel, self.fill, self.top, self.bot, self.head, *self.hl, *self.hr):
             imagewidget(edit=w, size=(0, 0))
+
+    def seg(self, g, d, rg, bx):
+        f = self.FL
+        h = self.HT - 2 * f
+        a, b = rg if rg is not None else (0.0, 0.0)
+        m = max(a, min(b, bx))
+        for w, x0, x1 in ((g, a, m), (d, m, b)):
+            if rg is not None and x1 - x0 > 0.5:
+                imagewidget(edit=w, position=(x0, f), size=(x1 - x0, h))
+            else:
+                imagewidget(edit=w, size=(0, 0))
+
+    def layout(self):
+        end = self.HW + self.use
+        bx = self.HW + self.use * self.bufv
+        if self.T > 0:
+            xa, xb = self.tx(self.a), self.tx(self.b)
+            left, right = (self.HW, xa - self.HW), (xb + self.HW, end)
+        else:
+            left, right = (self.HW, end), None
+        self.seg(self.lg, self.ld, left, bx)
+        self.seg(self.rg, self.rd, right, bx)
 
     def setrange(self, T, a, b):
         self.T = float(T)
@@ -3381,12 +3802,12 @@ class Trim(Widget):
         self.redraw()
 
     def redraw(self):
+        self.layout()
         if self.T <= 0:
             self.hide()
             return
         xa, xb = self.tx(self.a), self.tx(self.b)
         f, t = self.FL, self.HT
-        imagewidget(edit=self.sel, position=(xa, f), size=(xb - xa, t - 2 * f))
         imagewidget(edit=self.top, position=(xa, t - f), size=(xb - xa, f))
         imagewidget(edit=self.bot, position=(xa, 0), size=(xb - xa, f))
         self.place(self.hl, xa - self.HW, True, self.HOT if self.act == 'a' else self.HC)
@@ -3399,12 +3820,18 @@ class Trim(Widget):
         xa, xb = self.tx(self.a), self.tx(self.b)
         px = xa + (xb - xa) * max(0.0, min(1.0, self.val))
         f, t = self.FL, self.HT
-        imagewidget(edit=self.fill, position=(xa, f), size=(px - xa, t - 2 * f))
+        h = t - 2 * f
+        if px - xa > 0.5:
+            imagewidget(edit=self.fill, position=(xa, f), size=(px - xa, h))
+        else:
+            imagewidget(edit=self.fill, size=(0, 0))
+        if xb - px > 0.5:
+            imagewidget(edit=self.sel, position=(px, f), size=(xb - px, h))
+        else:
+            imagewidget(edit=self.sel, size=(0, 0))
         if self.val > 0.0:
-            imagewidget(edit=self.hrim, position=(px - 2, 2), size=(4, t - 4))
             imagewidget(edit=self.head, position=(px - 1, 3), size=(2, t - 6))
         else:
-            imagewidget(edit=self.hrim, size=(0, 0))
             imagewidget(edit=self.head, size=(0, 0))
         return px
 
@@ -3418,7 +3845,8 @@ class Trim(Widget):
         return self.drawval()
 
     def setbuf(self, value):
-        imagewidget(edit=self.buf, size=(self.use * max(0.0, min(1.0, value)), self.HT - 2 * self.FL))
+        self.bufv = max(0.0, min(1.0, value))
+        self.layout()
 
     def hit(self, px):
         if self.T <= 0:
@@ -3684,6 +4112,8 @@ class Vwr(Base):
         if flashing():
             return
         cx, cy = VX + x * VW, VY + y * VH
+        if St.tops and cx >= CCX - 4 and cy >= TOPY - 4:
+            return
         if s.pad_hit(cx, cy):
             s.player.cstart()
             if s.player.man:
@@ -3767,7 +4197,7 @@ class St:
     spic = None
     sid = None
     btn = None
-    stopic = None
+    stopic = []
     seekj = 0
     strip = []
     playing = False
@@ -3778,6 +4208,12 @@ class St:
     ev = None
     astep = None
     size = 0
+    paused = False
+    cc = True
+    ccb = None
+    tops = []
+    subw = []
+    subk = None
 
 
 def tyid():
@@ -3839,7 +4275,10 @@ def drop():
     St.over = False
     St.fin = False
     St.playing = False
+    St.paused = False
     St.wait = 0
+    subclear()
+    St.subk = None
     if St.bar is not None and St.bar.exists():
         St.bar.setval(0.0)
     if St.tlab is not None and St.tlab.exists():
@@ -3871,7 +4310,13 @@ def shut(*_):
         St.sid = None
     St.root = St.status = St.rlab = St.bar = St.tlab = None
     St.strip = []
-    St.btn = St.stopic = St.astep = None
+    St.btn = St.astep = None
+    St.stopic = []
+    St.tops = []
+    St.subw = []
+    St.subk = None
+    St.ccb = None
+    St.paused = False
     St.playing = St.fin = False
     if d is not None and not d.transitioning_out:
         d.dismiss()
@@ -3890,15 +4335,35 @@ def notice(msg, secs=3.0):
     say(msg)
 
 
+BOP = 0.7
+ICO = 0.9
+CCON = (0.0, 0.47, 0.84)
+CCOFF = (0.2, 0.2, 0.2)
+TOPY = VY + VH - 6 - 28
+XBX = VX + VW - 6 - 28
+CCX = XBX - 4 - 28
+
+SUBS = 0.75
+SUBX = VX + VW / 2
+SUBY = VY + BH + 8
+SUBW = VW - 2 * (PAD_D + 26)
+SUBPX = 7.0
+SUBPY = 3.0
+SUBGAP = 4.0
+SUBMAX = 3
+SUBH = 120.0
+
+
 def setbtn(on):
+    show = on and not St.paused
     b = St.btn
     if b is not None and b.exists():
-        buttonwidget(edit=b, label='' if on else SpecialChar.PLAY_BUTTON.value)
-    q = St.stopic
-    if q is not None and q.exists():
-        imagewidget(edit=q, opacity=1.0 if on else 0.0)
-        if St.dlg is not None:
-            St.dlg.rebase(q, 1.0 if on else 0.0)
+        buttonwidget(edit=b, label='' if show else SpecialChar.PLAY_BUTTON.value)
+    for q in St.stopic:
+        if q.exists():
+            imagewidget(edit=q, opacity=ICO if show else 0.0)
+            if St.dlg is not None:
+                St.dlg.rebase(q, ICO if show else 0.0)
 
 
 BX = VX + 40
@@ -3920,19 +4385,23 @@ def ctl():
             d.kids.remove(St.bar)
         if St.bar.root.exists():
             St.bar.root.delete()
-        old.extend(w for w, _, _ in St.bar.fx)
+        old.extend(e[0] for e in St.bar.fx)
     d.fx = [e for e in d.fx if e[0] not in old]
     bg = d.fimg(texture=gettexture('white'), position=(VX, VY),
                 size=(VW, BH), color=(0, 0, 0), opacity=0.55)
     St.btn = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1), enable_sound=False, size=(
-        28, 28), position=(VX + 6, VY + 4), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle)
-    St.stopic = d.fimg(texture=gettexture('white'), position=(
-        VX + 15, VY + 13), size=(10, 10), color=(1, 1, 1), opacity=0.0)
+        28, 28), position=(VX + 6, VY + 4), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle, opacity=BOP)
+    St.stopic = [
+        d.fimg(texture=gettexture('white'), position=(VX + 15, VY + 12),
+               size=(4, 12), color=(1, 1, 1), opacity=0.0),
+        d.fimg(texture=gettexture('white'), position=(VX + 21, VY + 12),
+               size=(4, 12), color=(1, 1, 1), opacity=0.0),
+    ]
     St.bar = Trim(parent=d.root, position=(BX, BY), size=(BW, BT), color=(0.0, 0.47, 0.84))
     d.kids.append(St.bar)
     St.tlab = d.ftxt(position=(VX + VW - 8, VY + BH / 2), size=(0, 0), text='0:00 / 0:00',
                      h_align='right', v_align='center', maxwidth=84, scale=0.7, color=(1, 1, 1))
-    St.strip = [bg, St.btn, St.stopic, St.tlab]
+    St.strip = [bg, St.btn, *St.stopic, St.tlab]
     p = St.player
     if St.clip is not None:
         St.bar.setrange(St.clip.ms, St.ta, St.tb)
@@ -3942,6 +4411,172 @@ def ctl():
     St.bar.setbuf(1.0 if St.clip is not None else St.prog[0] if St.prog else 0.0)
     St.bar.fade(d.fval)
     setbtn(St.playing)
+    topbar()
+
+
+def topbar():
+    d = St.dlg
+    old = St.tops
+    St.tops = []
+    St.ccb = None
+    for w in old:
+        if w.exists():
+            w.delete()
+    if old and d is not None:
+        d.fx = [e for e in d.fx if e[0] not in old]
+    if (d is None or St.root is None or not St.root.exists() or St.pic is None
+            or not St.pic.exists() or St.over):
+        return
+    tc = (1, 1, 1, 1.0 if St.cc else 0.6)
+    St.ccb = d.fbtn(texture=gettexture('white'), color=CCON if St.cc else CCOFF, textcolor=tc,
+                    enable_sound=False, size=(28, 28), position=(CCX, TOPY), label='CC',
+                    text_scale=0.7, on_activate_call=ccflip, opacity=BOP)
+    xb = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1),
+                enable_sound=False, size=(28, 28), position=(XBX, TOPY),
+                label=SpecialChar.CLOSE.value, text_scale=0.8, on_activate_call=stopclip,
+                opacity=BOP)
+    St.tops = [St.ccb, xb]
+
+
+def ccload():
+    try:
+        return bool(app.config.get('Flashback Subtitles', True))
+    except Exception:
+        return True
+
+
+def ccflip():
+    St.cc = not St.cc
+    try:
+        app.config['Flashback Subtitles'] = St.cc
+        app.config.commit()
+    except Exception:
+        pass
+    b = St.ccb
+    if b is not None and b.exists():
+        tc = (1, 1, 1, 1.0 if St.cc else 0.6)
+        buttonwidget(edit=b, color=CCON if St.cc else CCOFF, textcolor=tc)
+        if St.dlg is not None:
+            St.dlg.rebase(b, tc)
+    St.subk = None
+    subs()
+    notice('Subtitles on.' if St.cc else 'Subtitles off.', 1.5)
+
+
+def stopclip():
+    if St.playing:
+        halt()
+
+
+def subclear():
+    old = St.subw
+    St.subw = []
+    for w in old:
+        if w.exists():
+            w.delete()
+    d = St.dlg
+    if old and d is not None:
+        d.fx = [e for e in d.fx if e[0] not in old]
+
+
+def subcut(word, lim):
+    out = []
+    cur = ''
+    for ch in word:
+        if cur and sw(cur + ch) > lim:
+            out.append(cur)
+            cur = ch
+        else:
+            cur += ch
+    if cur:
+        out.append(cur)
+    return out
+
+
+def subfill(words, ws, sp, lim):
+    lines = []
+    cur = []
+    cw = 0.0
+    for w, x in zip(words, ws):
+        if cur and cw + sp + x > lim:
+            lines.append(cur)
+            cur = [w]
+            cw = x
+        else:
+            cw += x if not cur else sp + x
+            cur.append(w)
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def balance(text, lim):
+    words = []
+    for w in text[:220].split():
+        words += [w] if sw(w) <= lim else subcut(w, lim)
+    if not words:
+        return []
+    ws = [sw(w) for w in words]
+    sp = max(2.0, sw('a a') - sw('aa'))
+    if sum(ws) + sp * (len(words) - 1) <= lim:
+        return [' '.join(words)]
+    n = len(subfill(words, ws, sp, lim))
+    lo, hi = max(ws), lim
+    for _ in range(14):
+        mid = (lo + hi) / 2
+        if len(subfill(words, ws, sp, mid)) <= n:
+            hi = mid
+        else:
+            lo = mid
+    return [' '.join(x) for x in subfill(words, ws, sp, hi)]
+
+
+def subdraw(texts):
+    d = St.dlg
+    if d is None:
+        return
+    lh = shh('A') * SUBS
+    lim = (SUBW - 2 * SUBPX) / SUBS
+    cues = []
+    tot = 0.0
+    for text in reversed(texts):
+        lines = balance(text, lim)
+        if not lines:
+            continue
+        h = len(lines) * lh + 2 * SUBPY
+        if cues and tot + h + SUBGAP > SUBH:
+            break
+        cues.append((lines, h))
+        tot += h + SUBGAP
+    y = SUBY
+    for lines, h in cues:
+        lw = [sw(x) * SUBS for x in lines]
+        bw = max(lw) + 2 * SUBPX
+        St.subw.append(d.fimg(texture=gettexture('white'), position=(SUBX - bw / 2, y),
+                              size=(bw, h), color=(0.03, 0.03, 0.03), opacity=0.75))
+        for i, x in enumerate(lines):
+            cy = y + SUBPY + (len(lines) - 1 - i + 0.5) * lh
+            St.subw.append(d.ftxt(position=(SUBX, cy), size=(0, 0), text=x, h_align='center',
+                                  v_align='center', maxwidth=lw[i] + 12, scale=SUBS,
+                                  color=(1, 1, 1, 1), shadow=0.0, literal=True))
+        y += h + SUBGAP
+
+
+def subs():
+    p = St.player
+    want = ()
+    if (St.cc and p is not None and p.cues and not St.over and St.dlg is not None
+            and St.pic is not None and St.pic.exists()):
+        want = tuple(p.active()[-SUBMAX:])
+    if want == St.subk:
+        return
+    St.subk = want
+    subclear()
+    if want:
+        try:
+            subdraw([p.cues[i][1] for i in want])
+        except Exception:
+            exception('subs')
 
 
 def clkt(ms):
@@ -4053,8 +4688,12 @@ def over(msg='Finished.'):
         St.player.oclear()
     if St.vwr is not None:
         St.vwr.pad_show(False)
+    St.paused = False
     St.bar.setval(1.0)
     St.snow = AppTimer(1 / 30, snow, repeat=True)
+    subclear()
+    St.subk = None
+    apptimer(0.0, topbar)
     say(msg)
 
 
@@ -4066,10 +4705,34 @@ def halt():
 
 
 def toggle():
-    if St.playing:
-        halt()
-    else:
+    if not St.playing:
         go()
+    elif St.paused:
+        resume()
+    else:
+        pause()
+
+
+def pause():
+    p = St.player
+    if p is None or not St.playing or St.paused or St.over or St.fin:
+        return
+    St.paused = True
+    p.pause()
+    setbtn(True)
+    St.evt = None
+    say('Paused.')
+
+
+def resume():
+    p = St.player
+    if p is None or not St.paused:
+        return
+    St.paused = False
+    p.resume()
+    setbtn(True)
+    St.evt = None
+    say('')
 
 
 def poll():
@@ -4086,10 +4749,13 @@ def poll():
         pass
     elif ev is not None and monotonic() < ev[1]:
         say(ev[0])
+    elif St.paused:
+        say('Paused.')
     else:
         say(St.note or (e[0] if e else b))
     St.bar.setval(min(1.0, p.sd / max(1, p.np)))
     textwidget(edit=St.tlab, text=f'{clk(p.sd * 8)} / {clk(p.np * 8)}')
+    subs()
     if p.done:
         if St.wait == 0:
             p.calm()
@@ -4150,7 +4816,7 @@ def exp():
         alab='Export',
         acall=CallPartial(xgo, a, b, default, clip, act),
         clab='Cancel',
-        size=(400, 210),
+        size=(400, 280),
         keep=True,
         tscale=0.7,
         zoom=St.zoom,
@@ -4159,15 +4825,68 @@ def exp():
     St.xdlg = xd
     ink = (0.15, 0.15, 0.15)
     xd.s1 = [
-        xd.ftxt(position=(16, 160), size=(0, 0), text='File name', h_align='left',
+        xd.ftxt(position=(16, 230), size=(0, 0), text='File name', h_align='left',
                 v_align='center', maxwidth=200, scale=0.8, color=ink),
-        xd.ftxt(position=(16, 90), size=(0, 0), text='.brp is added automatically',
+        xd.ftxt(position=(16, 160), size=(0, 0), text='.brp is added automatically',
                 h_align='left', v_align='center', maxwidth=368, scale=0.5, color=(0.4, 0.4, 0.4)),
     ]
+    has = bool(clip.chat)
+    xd.cap = has
+    tex = gettexture('white')
+    xd.keys = True
+    xd.s1 += [
+        xd.fimg(texture=tex, position=(16, 120), size=(22, 22), color=(0.4, 0.4, 0.4)),
+        xd.fimg(texture=tex, position=(18, 122), size=(18, 18), color=(1, 1, 1)),
+        xd.fimg(texture=tex, position=(16, 84), size=(22, 22), color=(0.4, 0.4, 0.4)),
+        xd.fimg(texture=tex, position=(18, 86), size=(18, 18), color=(1, 1, 1)),
+    ]
+    chk = xd.fimg(texture=tex, position=(22, 126), size=(10, 10), color=(0.0, 0.0, 0.0),
+                  opacity=1.0 if has else 0.0)
+    kchk = xd.fimg(texture=tex, position=(22, 90), size=(10, 10), color=(0.0, 0.0, 0.0),
+                   opacity=1.0)
+    xd.s1 += [
+        chk,
+        kchk,
+        xd.ftxt(position=(46, 131), size=(0, 0),
+                text='Include captions' if has else 'Include captions (no chat in this clip)',
+                h_align='left', v_align='center', maxwidth=338, scale=0.8,
+                color=ink if has else (0.5, 0.5, 0.5)),
+        xd.ftxt(position=(46, 95), size=(0, 0),
+                text='Include key press overlay (above players)',
+                h_align='left', v_align='center', maxwidth=338, scale=0.8, color=ink),
+        xd.fbtn(texture=gettexture('empty'), enable_sound=False, label='', size=(368, 30),
+                position=(16, 116), on_activate_call=CallPartial(capflip, xd, chk)),
+        xd.fbtn(texture=gettexture('empty'), enable_sound=False, label='', size=(368, 30),
+                position=(16, 80), on_activate_call=CallPartial(keyflip, xd, kchk)),
+    ]
     xd.tb = TextBox(xd.root, text=default, hint='File name',
-                    position=(16, 104), size=(368, 40), scale=0.9)
+                    position=(16, 174), size=(368, 40), scale=0.9)
     xd.kids.append(xd.tb)
     xd.tb.fade(xd.fval)
+
+
+def capflip(xd, chk):
+    if not clip_has_chat():
+        return
+    getsound('deek').play()
+    xd.cap = not xd.cap
+    o = 1.0 if xd.cap else 0.0
+    if chk.exists():
+        imagewidget(edit=chk, opacity=o)
+        xd.rebase(chk, o)
+
+
+def keyflip(xd, chk):
+    getsound('deek').play()
+    xd.keys = not xd.keys
+    o = 1.0 if xd.keys else 0.0
+    if chk.exists():
+        imagewidget(edit=chk, opacity=o)
+        xd.rebase(chk, o)
+
+
+def clip_has_chat():
+    return St.clip is not None and bool(St.clip.chat)
 
 
 def xgo(a, b, default, clip, act):
@@ -4191,7 +4910,14 @@ def xgo(a, b, default, clip, act):
     ms = cm + t0
     end = em + t0 if fe < len(clip.ts) else None
     until = (act.sid, act.nth) if act is not None and not act.cur else None
-    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end), daemon=True).start()
+    plan = None
+    if getattr(xd, 'cap', False) and clip.chat:
+        try:
+            plan = subplan(clip.chat, t0)
+        except Exception:
+            exception('subplan')
+    keys = bool(getattr(xd, 'keys', True))
+    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys), daemon=True).start()
 
 
 def xgone():
@@ -4203,9 +4929,9 @@ def xgone():
     St.xev = None
 
 
-def xwork(src, out, ms, size, ev, tok, until=None, end=None):
+def xwork(src, out, ms, size, ev, tok, until=None, end=None, plan=None, sid=None, keys=True):
     try:
-        xport(src, out, ms, size, ev, until, end)
+        xport(src, out, ms, size, ev, until, end, plan, sid, keys)
         if ev.is_set():
             try:
                 remove(out)
@@ -4371,7 +5097,14 @@ def opn(*_):
         )
         St.snow = AppTimer(1 / 30, snow, repeat=True)
         St.strip = []
-        St.bar = St.btn = St.stopic = St.tlab = None
+        St.bar = St.btn = St.tlab = None
+        St.stopic = []
+        St.tops = []
+        St.subw = []
+        St.subk = None
+        St.ccb = None
+        St.paused = False
+        St.cc = ccload()
         St.seekj = 0
         St.over = False
         St.path = join(get_replays_dir(), '__lastReplay.brp')
@@ -4504,6 +5237,7 @@ def show(clip, tok):
     if tok != St.token or St.root is None or not St.root.exists():
         return
     try:
+        keep = St.paused and St.playing
         drop()
         St.snow = None
         viewer = Vwr(clip, St.ta, St.tb, St.seekj)
@@ -4533,6 +5267,9 @@ def show(clip, tok):
         St.timer = AppTimer(0.1, poll, repeat=True)
         St.playing = True
         St.fin = False
+        if keep:
+            St.paused = True
+            viewer.player.pause()
         setbtn(True)
     except Exception as e:
         exception('x')
@@ -4563,3 +5300,5 @@ class byBordd(Plugin):
 
     def on_app_running(s):
         patch()
+        if Chat.timer is None:
+            Chat.timer = AppTimer(0.2, chatpoll, repeat=True)
