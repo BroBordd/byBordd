@@ -40,6 +40,7 @@ from random import random
 from os.path import basename, exists, getsize, join
 from os import remove
 from hashlib import blake2b
+from json import loads as jloads
 from math import asin, atan2, cos, degrees, floor, radians, sin, sqrt, tan
 from logging import exception
 from collections import Counter
@@ -512,6 +513,48 @@ def ld(path, size=None, cap=None):
             and LEG_MIN <= unpack_from('<H', d, 4)[0] <= LEG_MAX):
         d = lconv(d)
     return d[:size] if size else d
+
+
+def legjson(v):
+    # 1.7 streams carry text as untagged strings; a legacy Lstr is a json
+    # dict ({"r": ...}, {"s": ...}, {"t": ...}, {"v": ...}).
+    if v[:1] != '{':
+        return False
+    try:
+        return isinstance(jloads(v), dict)
+    except Exception:
+        return False
+
+
+def verlabel(v):
+    if LEG_MIN <= v <= LEG_MAX:
+        if v >= 37:
+            b = 'build 22837+ (1.7.62+)'
+        elif v == 36:
+            b = 'build 22772+ (1.7.61+)'
+        elif v == 35:
+            b = 'build 21599+ (1.7.28+)'
+        else:
+            b = 'build not pinned'
+        return f'1.7 legacy | protocol {v} | {b}'
+    if v == 56:
+        return f'1.8 | protocol {v} | build 23058+ (1.8.0+)'
+    if v == 57:
+        return f'1.8 | protocol {v} | build 23079+ (1.8.5+)'
+    if v > 57:
+        return f'1.8+ | protocol {v} | newer than this table'
+    return f'protocol {v} | unsupported'
+
+
+def vinfo(path):
+    try:
+        with open(path, 'rb') as f:
+            h = f.read(6)
+        if len(h) == 6 and unpack_from('<I', h, 0)[0] == 83749:
+            return verlabel(unpack_from('<H', h, 4)[0])
+    except Exception:
+        pass
+    return ''
 
 
 class Cur:
@@ -2530,6 +2573,8 @@ class Player:
                     except Exception as e:
                         s.err('langstr', e)
                 return SKIP
+            if lj and legjson(val):
+                return LS(val)
             return val
         if shape == 'i':
             if ref == 'int':
@@ -5294,6 +5339,10 @@ def opn(*_):
         St.over = False
         St.path = source()
         St.note = ''
+        vl = vinfo(St.path)
+        if vl:
+            dlg.ftxt(position=(WW - 46, HH - 18), size=(0, 0), text=vl, h_align='right',
+                     v_align='center', maxwidth=WW - 190, scale=0.6, color=(0.35, 0.35, 0.35))
         St.evt = None
         St.cam0 = None
         St.clip = None
