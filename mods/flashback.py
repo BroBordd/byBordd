@@ -1989,13 +1989,20 @@ class Ovl:
         )
         k = VW / SW
         ky = VH / SH
-        wx, wy = VX + x * k, VY + y * ky
         big = bool(a['big'])
+        ps = 1.0
+        if big:
+            # Engine draws big text zoomed about (w/2+7, h/2+35), with the
+            # text itself at (x, y+70) relative to the screen center.
+            ps = max(0.0, _fl(a.get('project_scale'), 1.0))
+            x = SW / 2 + 7.0 + ps * (x - SW / 2)
+            y = SH / 2 + 35.0 + ps * (y - SH / 2 + 70.0)
+        wx, wy = VX + x * k, VY + y * ky
         ns = _fl(a['scale'], 1.0)
-        sc = max(0.01, ns * k * (3.5 if big else 1.0))
+        sc = max(0.01, ns * ps * k * (3.5 if big else 1.0))
         mw = _fl(a['maxwidth'])
         if mw > 0.0:
-            mw *= k * (1.0 if big else ns)
+            mw *= k * (ps if big else ns)
         hal = a['h_align'] if a['h_align'] in ('left', 'center', 'right') else 'left'
         left, right = wx - VX, VX + VW - wx
         av = right if hal == 'left' else left if hal == 'right' else 2 * min(left, right)
