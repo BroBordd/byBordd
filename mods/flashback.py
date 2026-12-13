@@ -3,14 +3,21 @@
 # Bug? Feedback? Discord >> @BrotherBoard
 
 """
-Flashback v1.1.0
+Flashback v1.1.0 - Clip That!
 
 Adds a Flashback button to the pause menu for viewing, trimming and exporting
 clips from your replays.
 
-Choose any saved replay (the last one is selected by default), including 1.7
-legacy replays, preview it with camera controls and subtitles, and export the
-selected range as a new replay.
+Features:
+- Supposedly friendly interface, making use of bauiv1x.
+- Works on any saved replay, with __lastReplay.brp as default for live clips.
+- Supports 1.8 modern replays, and 1.7 legacy ones aswell.
+- Has a live preview before exporting
+- Clip any part range timestamp, to be exported as a new brp.
+- Preview has tap and swipe camera controls, and chat captions.
+- Exported clips can have chat built-in optionally.
+- Optional spaz key input and analog info, exported as well.
+- Uses latest fastest pybrp release, with caching and threads.
 """
 
 from efro.dataclassio import dataclass_from_json, dataclass_to_json
@@ -59,7 +66,7 @@ except ImportError:
 plugman = dict(
     plugin_name="flashback",
     description=(
-        "Adds a pause menu button to view, trim and export clips from your replays."
+        "Adds a pause menu button to view, trim and export clips from your games."
     ),
     external_url="https://BroBordd.github.io/byBordd",
     authors=[
@@ -521,8 +528,6 @@ def ld(path, size=None, cap=None):
 
 
 def legjson(v):
-    # 1.7 streams carry text as untagged strings; a legacy Lstr is a json
-    # dict ({"r": ...}, {"s": ...}, {"t": ...}, {"v": ...}).
     if v[:1] != '{':
         return False
     try:
@@ -1992,8 +1997,6 @@ class Ovl:
         big = bool(a['big'])
         ps = 1.0
         if big:
-            # Engine draws big text zoomed about (w/2+7, h/2+35), with the
-            # text itself at (x, y+70) relative to the screen center.
             ps = max(0.0, _fl(a.get('project_scale'), 1.0))
             x = SW / 2 + 7.0 + ps * (x - SW / 2)
             y = SH / 2 + 35.0 + ps * (y - SH / 2 + 70.0)
@@ -5668,10 +5671,9 @@ def patch():
     cls._get_custom_menu_entries = entries
 
 
+# brobord collide grass
 # ba_meta require api 9
 # ba_meta export babase.Plugin
-
-
 class byBordd(Plugin):
     has_settings_ui = lambda s: True
     show_settings_ui = lambda s, w: opn()

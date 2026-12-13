@@ -96,6 +96,14 @@
         "mod_filename_base": "fileman"
     },
     {
+        "mod_name": "Flashback v1.1.0 - Clip That!",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
+        "mod_description": "Adds a Flashback button to the pause menu for viewing, trimming and exporting\nclips from your replays.\n\nFeatures:\n- Supposedly friendly interface, making use of bauiv1x.\n- Works on any saved replay, with __lastReplay.brp as default for live clips.\n- Supports 1.8 modern replays, and 1.7 legacy ones aswell.\n- Has a live preview before exporting\n- Clip any part range timestamp, to be exported as a new brp.\n- Preview has tap and swipe camera controls, and chat captions.\n- Exported clips can have chat built-in optionally.\n- Optional spaz key input and analog info, exported as well.\n- Uses latest fastest pybrp release, with caching and threads.",
+        "api_version": 9,
+        "mod_filename_base": "flashback"
+    },
+    {
         "mod_name": "KYS",
         "mod_fancy_name": "Death at its finest",
         "mod_version": "1.0",
@@ -342,14 +350,6 @@
         "mod_description": "Refactored with proper packet structure and optimized for high-concurrency scanning.\nUses the same elegant enum system as Proto for maintainability and correctness.\n\nFeatures:\n- Proper packet structure using enums (readable and maintainable)\n- Optimized lightweight join/roster/leave flow\n- High-concurrency scanning via ThreadPoolExecutor\n- Correct disconnect packets\n- Sniffs out players without actually joining servers",
         "api_version": 9,
         "mod_filename_base": "finder"
-    },
-    {
-        "mod_name": "Flashback v1.0.0 - Clip That!",
-        "mod_fancy_name": "N/A",
-        "mod_version": "N/A",
-        "mod_description": "Adds a button to pause menu to play or export a trimmed clip from your last replay.",
-        "api_version": 9,
-        "mod_filename_base": "flashback"
     },
     {
         "mod_name": "FontMan v2.0.0 - Font Manager",
