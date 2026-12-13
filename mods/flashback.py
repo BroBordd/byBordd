@@ -4443,7 +4443,6 @@ class St:
     ta = 0.0
     tb = 0.0
     t0 = (0.0, 0.0)
-    rlab = None
     vlab = None
     path = None
     note = ''
@@ -4579,7 +4578,7 @@ def shut(*_):
         except Exception:
             pass
         St.sid = None
-    St.root = St.status = St.rlab = St.vlab = St.bar = St.tlab = None
+    St.root = St.status = St.vlab = St.bar = St.tlab = None
     St.clip = None
     St.cache = {}
     St.acts = []
@@ -4908,13 +4907,8 @@ def clkt(ms):
 
 
 def rlabel():
-    w = St.rlab
-    if w is None or not w.exists():
-        return
-    if St.clip is None:
-        textwidget(edit=w, text='')
-    else:
-        textwidget(edit=w, text=f'{clkt(St.ta)} - {clkt(St.tb)}   ({(St.tb - St.ta) / 1000:.1f}s)')
+    if St.clip is not None:
+        notice(f'Selected clip: {clkt(St.ta)} - {clkt(St.tb)} ({(St.tb - St.ta) / 1000:.1f}s)')
 
 
 def scrubfrac(x):
@@ -4983,7 +4977,7 @@ def trimup(m, x):
     p = St.player
     if St.playing and p is not None and St.clip is not None:
         St.cam0 = p.camsave()
-        notice('Trimmed.', 1.0)
+        rlabel()
         apptimer(0.05, CallPartial(show, St.clip, St.token))
     else:
         b.setval(0.0)
@@ -5394,7 +5388,6 @@ def opn(*_):
         St.status = dlg.bodyw
         y = HH - 36 - 12 - 44
         ya = y - 52
-        y2 = ya - 52
         ink = (0.15, 0.15, 0.15)
         dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Replay', h_align='left',
                  v_align='center', maxwidth=150, scale=0.9, color=ink)
@@ -5406,10 +5399,6 @@ def opn(*_):
         St.astep = ActPicker(dlg.root, ['Reading ...'], ya - 8,
                              position=(170, ya), size=(WW - 186, 44), on_value_change=pickact)
         dlg.kids.append(St.astep)
-        dlg.ftxt(position=(16, y2 + 22), size=(0, 0), text='Selected clip',
-                 h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
-        St.rlab = dlg.ftxt(position=(170, y2 + 22), size=(0, 0), text='',
-                           h_align='left', v_align='center', maxwidth=WW - 186, scale=0.9, color=ink)
         tv(dlg)
         St.sid = f'{SKEY}|{tyid()}'
         app.ui_v1.viewers.add(St.sid, Strip())
@@ -5495,7 +5484,6 @@ def repfile(_, name):
         St.astep.set(['Reading ...'], 0)
     St.bar.setrange(0, 0, 0)
     St.bar.setbuf(0.0)
-    rlabel()
     setbtn(False)
     topbar()
     St.snow = AppTimer(1 / 30, snow, repeat=True)
@@ -5554,7 +5542,7 @@ def useclip(clip, what):
     St.bar.setrange(clip.ms, St.ta, St.tb)
     St.bar.setval(0.0)
     textwidget(edit=St.tlab, text=f'0:00 / {clk(clip.ms)}')
-    rlabel()
+    St.evt = None
     say(f'{max(1, int(clip.ms / 1000))}s {what}. Drag the handles to trim, then press play.')
 
 
@@ -5573,7 +5561,7 @@ def pickact(idx, _):
     St.clip = None
     St.ta = St.tb = 0.0
     St.bar.setrange(0, 0, 0)
-    rlabel()
+    St.evt = None
     St.prog = [0.0]
     St.bar.setbuf(0.0)
     St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
