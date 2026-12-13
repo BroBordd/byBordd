@@ -4579,7 +4579,7 @@ CCOFF = (0.2, 0.2, 0.2)
 TOPY = SY + VH - 6 - 28
 XBX = VX + VW - 6 - 28
 CCX = XBX - 4 - 28
-LKW = 40
+LKW = 28
 LKX = CCX - 4 - LKW
 
 SUBS = 0.75
@@ -4673,8 +4673,8 @@ def topbar():
                     text_scale=0.7, on_activate_call=ccflip, opacity=BOP)
     mc = (1, 1, 1, 1.0 if St.ml else 0.6)
     St.mlb = d.fbtn(texture=gettexture('white'), color=CCON if St.ml else CCOFF, textcolor=mc,
-                    enable_sound=False, size=(LKW, 28), position=(LKX, TOPY), label='LOOK',
-                    text_scale=0.6, on_activate_call=mlflip, opacity=BOP)
+                    enable_sound=False, size=(LKW, 28), position=(LKX, TOPY), label=SpecialChar.EYE_BALL.value,
+                    text_scale=0.8, on_activate_call=mlflip, opacity=BOP)
     xb = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1),
                 enable_sound=False, size=(28, 28), position=(XBX, TOPY),
                 label=SpecialChar.CLOSE.value, text_scale=0.8, on_activate_call=stopclip,
