@@ -35,12 +35,12 @@ from _babase import get_asset_package_bucket_paths
 import bauiv1 as bui
 from threading import Event, Lock, Thread
 from time import monotonic, strftime
-from struct import pack as spack, unpack_from
+from struct import error as struct_error, pack as spack, unpack_from
 from random import random
 from os.path import basename, exists, getsize, join
 from os import remove
 from hashlib import blake2b
-from math import asin, atan2, cos, degrees, radians, sin, sqrt, tan
+from math import asin, atan2, cos, degrees, floor, radians, sin, sqrt, tan
 from logging import exception
 from collections import Counter
 from collections.abc import Callable
@@ -279,7 +279,7 @@ def header(d):
         raise ValueError('not a brp file')
     v = unpack_from('<H', d, 4)[0]
     if v < 44:
-        raise ValueError(f'replay protocol {v} is too old (need 44+)')
+        raise ValueError(f'replay protocol {v} is not supported (24-37 or 44+)')
     p = 6
     pk = []
     (c,) = unpack_from('<I', d, p)
@@ -325,6 +325,193 @@ def cmds(raw):
             return
         yield bytes(raw[o: o + sz])
         o += sz
+
+
+LEG_MIN, LEG_MAX = 24, 37
+LOUT = 56
+
+LLAY = {
+    0: 'i', 1: 'i', 2: 'ii', 3: 'i', 4: 'iii', 5: 'i', 6: 'i', 7: 'i',
+    8: 'ii', 9: 'i', 10: 'iiB', 11: 'iis', 12: 'i', 13: 'iis', 14: 'i',
+    15: 'iis', 16: 'i', 17: 'iis', 18: 'i', 19: 'iiii', 20: 'iiB',
+    21: 'iif', 22: 'iii', 23: 'iii', 24: 'iiiF', 25: 'iiiI', 26: 'iis',
+    27: 'iii', 28: 'ii', 29: 'iiiI', 32: 'iiiI', 33: 'iii', 34: 'ii',
+    35: 'iiiI', 36: 'iii', 37: 'ii', 38: 'iiiI', 39: 'iii', 40: 'ii',
+    41: 'iiiI', 42: 'iii', 43: 'ii', 44: 'iiiI', 45: 'iffff', 46: 'if',
+    47: 'iiii' + 'f' * 8, 48: '', 50: 'sfff', 51: 'iis' + 'f' * 9,
+    54: 'f',
+}
+
+
+def lcmd(c):
+    op = c[0]
+    lay = LLAY.get(op)
+    if lay is None:
+        raise ValueError(f'unsupported legacy command {op}')
+    o = bytearray([op])
+    p = 1
+    n = len(c)
+    last = 0
+
+    def need(k):
+        if k < 0 or p + k > n:
+            raise ValueError('truncated legacy command')
+
+    for t in lay:
+        if t == 'i':
+            need(4)
+            last = unpack_from('<i', c, p)[0]
+            p += 4
+            o += zz(last)
+        elif t == 'f':
+            need(4)
+            o += c[p:p + 4]
+            p += 4
+        elif t == 's':
+            need(4)
+            k = unpack_from('<i', c, p)[0]
+            p += 4
+            need(k)
+            o += zz(k) + c[p:p + k]
+            p += k
+        elif t == 'B':
+            need(last)
+            o += c[p:p + last]
+            p += last
+        elif t == 'F':
+            need(4 * last)
+            o += c[p:p + 4 * last]
+            p += 4 * last
+        elif t == 'I':
+            need(4 * last)
+            for q in range(last):
+                o += zz(unpack_from('<i', c, p + 4 * q)[0])
+            p += 4 * last
+    if p != n:
+        raise ValueError(f'legacy command {op}: {n - p} trailing bytes')
+    if op == 51:
+        o += spack('<fff', 1.0, 1.0, 1.0)
+    return bytes(o)
+
+
+def lquat(q):
+    big = 0
+    for i in range(1, 4):
+        if abs(q[i]) > abs(q[big]):
+            big = i
+    sign = -1.0 if q[big] < 0 else 1.0
+    packed = big
+    sh = 2
+    for i in range(4):
+        if i == big:
+            continue
+        v = max(-0.70710678, min(0.70710678, q[i] * sign))
+        bits = int(floor((v / 0.70710678 * 0.5 + 0.5) * 1023.0 + 0.5))
+        packed |= (bits & 0x3FF) << sh
+        sh += 10
+    return packed
+
+
+def lbody(b, p):
+    fl = b[p]
+    p += 1
+    pos = unpack_from('<3f', b, p)
+    p += 12
+    q = [unpack_from('>e', b, p + 2 * i)[0] for i in range(4)]
+    p += 8
+    o = bytearray([fl & 0x7F])
+    for v in pos:
+        mm = max(-0x800000, min(0x7FFFFF, int(floor(v * 1000.0 + 0.5))))
+        o += spack('<I', mm & 0xFFFFFF)[:3]
+    o += spack('<I', lquat(q))
+    for i in range(3):
+        if fl & (1 << i):
+            o += bytes((b[p + 1], b[p]))
+            p += 2
+        if fl & (1 << (3 + i)):
+            o += bytes((b[p + 1], b[p]))
+            p += 2
+    return bytes(o), p
+
+
+def lcorr(m):
+    if len(m) < 4:
+        raise ValueError('short legacy correction')
+    o = bytearray([2, m[1]])
+    p = 2
+    nc = unpack_from('<H', m, p)[0]
+    p += 2
+    o += varint(nc)
+    for _ in range(nc):
+        nid = unpack_from('<I', m, p)[0]
+        p += 4
+        nb = m[p]
+        p += 1
+        o += varint(nid) + bytes([nb])
+        for _ in range(nb):
+            bid = m[p]
+            ln = unpack_from('<H', m, p + 1)[0]
+            p += 3
+            body, e = lbody(m, p)
+            if e - p != ln:
+                raise ValueError('legacy body length mismatch')
+            p = e
+            o += bytes([bid]) + body
+        cl = unpack_from('<H', m, p)[0]
+        p += 2
+        if p + cl > len(m):
+            raise ValueError('truncated legacy correction')
+        o += varint(cl) + m[p:p + cl]
+        p += cl
+    if p != len(m):
+        raise ValueError('legacy correction trailing bytes')
+    return bytes(o)
+
+
+def lmsg(m):
+    if not m:
+        return m
+    if m[0] == 1:
+        o = bytearray([1])
+        p = 1
+        while p < len(m):
+            if p + 2 > len(m):
+                raise ValueError('bad legacy message')
+            n = unpack_from('<H', m, p)[0]
+            p += 2
+            if p + n > len(m):
+                raise ValueError('bad legacy message')
+            c = lcmd(m[p:p + n])
+            o += varint(len(c)) + c
+            p += n
+        return bytes(o)
+    if m[0] == 2:
+        return lcorr(m)
+    return bytes(m)
+
+
+def lconv(d):
+    out = bytearray(spack('<IHI', 83749, LOUT, 0))
+    it = records(d, 6)
+    n = 0
+    for r in it:
+        try:
+            out += frame(lmsg(decode(r)))
+        except (ValueError, IndexError, struct_error) as e:
+            if next(it, None) is not None:
+                raise ValueError(f'legacy replay record {n}: {e}') from e
+            break
+        n += 1
+    return bytes(out)
+
+
+def ld(path, size=None, cap=None):
+    with open(path, 'rb') as f:
+        d = f.read(cap) if cap else f.read()
+    if (len(d) >= 6 and unpack_from('<I', d, 0)[0] == 83749
+            and LEG_MIN <= unpack_from('<H', d, 4)[0] <= LEG_MAX):
+        d = lconv(d)
+    return d[:size] if size else d
 
 
 class Cur:
@@ -1240,8 +1427,7 @@ def rd(path, cap=MAXB, prog=None, act=None, jump=True, ev=None):
 
 
 def rdl(path, cap, prog, act, jump, ev):
-    with open(path, 'rb') as f:
-        d = f.read(cap)
+    d = ld(path, cap=cap)
     tread = monotonic()
     hdr = header(d)
     p = hdr[2]
@@ -1404,8 +1590,7 @@ def subev(plan, sid, ms):
 
 
 def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True):
-    with open(src, 'rb') as f:
-        d = f.read(size) if size else f.read()
+    d = ld(src, size)
     p = header(d)[2]
     its = []
     tl = []
@@ -5107,7 +5292,7 @@ def opn(*_):
         St.cc = ccload()
         St.seekj = 0
         St.over = False
-        St.path = join(get_replays_dir(), '__lastReplay.brp')
+        St.path = source()
         St.note = ''
         St.evt = None
         St.cam0 = None
@@ -5276,6 +5461,34 @@ def show(clip, tok):
         say(f'Failed: {type(e).__name__}: {e}')
 
 
+WATCH = {}
+
+
+def islegacy(path):
+    try:
+        with open(path, 'rb') as f:
+            h = f.read(6)
+        return (len(h) == 6 and unpack_from('<I', h, 0)[0] == 83749
+                and LEG_MIN <= unpack_from('<H', h, 4)[0] <= LEG_MAX)
+    except Exception:
+        return False
+
+
+def source():
+    last = join(get_replays_dir(), '__lastReplay.brp')
+    try:
+        import bascenev1 as bs
+        p = WATCH.get('p')
+        if p and bs.is_in_replay():
+            if not (p.startswith(('/', '\\')) or p[1:2] == ':'):
+                p = join(get_replays_dir(), p)
+            if exists(p) and islegacy(p):
+                return p
+    except Exception:
+        exception('src')
+    return last
+
+
 def patch():
     cls = InGameMenuWindow
     o = cls._get_custom_menu_entries
@@ -5289,6 +5502,19 @@ def patch():
 
     entries.rcp = True
     cls._get_custom_menu_entries = entries
+
+    try:
+        import bascenev1 as bs
+        n = bs.new_replay_session
+        if not getattr(n, 'rcp', False):
+            def nrs(file_name, *a, **k):
+                WATCH['p'] = file_name
+                return n(file_name, *a, **k)
+
+            nrs.rcp = True
+            bs.new_replay_session = nrs
+    except Exception:
+        exception('nrs')
 
 # ba_meta require api 9
 # ba_meta export babase.Plugin
