@@ -1178,7 +1178,7 @@ class Tagger:
                 k += 1
             b = 999 - 5 * k
             s.t[sc] = b
-            names = ('buttonJump', 'buttonBomb', 'buttonPickUp', 'buttonPunch', 'nub')
+            names = ('buttonJump', 'buttonBomb', 'buttonPickUp', 'buttonPunch', 'circle')
             for j, nm in enumerate(names):
                 o.append(tcmd(11, sc, b - j, len(nm)) + nm.encode())
         return s.t[sc]
@@ -1186,7 +1186,7 @@ class Tagger:
     def build(s, sc, sp):
         if sp in s.x:
             return []
-        d = s.alloc(25)
+        d = s.alloc(19)
         if not d:
             return []
         o = []
@@ -1196,7 +1196,6 @@ class Tagger:
         i = d[9:13]
         j = d[13:17]
         nb, nu = d[17:19]
-        cb, sa, sb, e, dl, cl = d[19:25]
         k = []
 
         def math(q, op, v1=None, v2=None):
@@ -1217,7 +1216,7 @@ class Tagger:
                     tflt(
                         q,
                         0,
-                        (0.24, 0.24) if t < 4 else (0.44 if q == nb else 0.24,) * 2,
+                        (0.24, 0.24) if t < 4 else (0.44 if q == nb else 0.22,) * 2,
                     ),
                     tflt(q, 3, col),
                     tnum(q, 2, op),
@@ -1233,22 +1232,12 @@ class Tagger:
 
         math(r, 'add', (0.0, 1.5, 0.0))
         math(a, 'add', (-0.4, 0.0, 0.0))
-        math(m, 'multiply', None, (0.1, 0.1, 0.0))
+        math(m, 'multiply', None, (0.132, 0.132, 0.0))
         math(n, 'add')
         combine(c)
-        combine(cb)
-        math(sa, 'multiply')
-        math(sb, 'multiply')
-        math(e, 'add')
-        math(dl, 'multiply', None, (-0.1, -0.1, -0.2))
-        math(cl, 'add', None, (0.3, 0.23, 0.5))
         k += [(sp, 47, r, 2), (r, 0, a, 2)]
         k += [(sp, 76, c, 0), (sp, 77, c, 1), (sp, 76, c, 2)]
-        k += [(sp, 77, cb, 0), (sp, 76, cb, 1), (sp, 77, cb, 2)]
         k += [(c, 4, m, 1), (m, 0, n, 1), (a, 0, n, 2)]
-        k += [(c, 4, sa, 1), (c, 4, sa, 2), (cb, 4, sb, 1), (cb, 4, sb, 2)]
-        k += [(sa, 0, e, 1), (sb, 0, e, 2)]
-        k += [(e, 0, dl, 1), (dl, 0, cl, 1), (cl, 0, nb, 3), (cl, 0, nu, 3)]
         keys = (
             (69, 0, (0.2, 0.6, 0.2), (0.4, 1.0, 0.4), (0.35, -0.2, 0.0)),
             (71, 1, (0.6, 0.0, 0.0), (1.0, 0.0, 0.0), (0.55, 0.0, 0.0)),
@@ -1262,8 +1251,8 @@ class Tagger:
             image(j[q], t, c1, 0.0)
             k += [(r, 0, p[q], 2), (p[q], 0, i[q], 1), (p[q], 0, j[q], 1)]
             k.append((sp, at, j[q], 2))
-        image(nb, 4, (0.3, 0.23, 0.5), 0.5)
-        image(nu, 4, (0.3, 0.23, 0.5), 0.3)
+        image(nb, 4, (0.5, 0.3, 0.8), 0.35)
+        image(nu, 4, (0.0, 0.0, 0.0), 0.35)
         k += [(a, 0, nb, 1), (n, 0, nu, 1)]
         o += [tcmd(19, *z) for z in k]
         s.x[sp] = (sc, d)
