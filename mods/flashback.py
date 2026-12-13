@@ -1997,7 +1997,7 @@ class Ovl:
             ps = max(0.0, _fl(a.get('project_scale'), 1.0))
             x = SW / 2 + 7.0 + ps * (x - SW / 2)
             y = SH / 2 + 35.0 + ps * (y - SH / 2 + 70.0)
-        wx, wy = VX + x * k, VY + y * ky
+        wx, wy = VX + x * k, SY + y * ky
         ns = _fl(a['scale'], 1.0)
         sc = max(0.01, ns * ps * k * (3.5 if big else 1.0))
         mw = _fl(a['maxwidth'])
@@ -2052,7 +2052,7 @@ class Ovl:
         k = VW / SW
         ky = VH / SH
         kw = dict(
-            position=(VX + ix0 * k, VY + iy0 * ky),
+            position=(VX + ix0 * k, SY + iy0 * ky),
             size=(max(0.5, (ix1 - ix0) * k), max(0.5, (iy1 - iy0) * ky)),
             opacity=0.0 if hid else op,
             color=_tup(a['color'], 3, 1.0),
@@ -2997,8 +2997,9 @@ class Player:
                 s.unfollow('Stopped following (camera moved).')
         hf = 2 * atan2(tan(radians(s.FOV) / 2) * s.ASP, 1.0)
         vf = radians(s.FOV)
-        yaw = pr['yaw'] + dx * hf
-        pitch = max(-1.4, min(1.4, pr['pitch'] - dy * vf))
+        sg = -1.0 if St.ml else 1.0
+        yaw = pr['yaw'] + sg * dx * hf
+        pitch = max(-1.4, min(1.4, pr['pitch'] - sg * dy * vf))
         d = pr['dist']
         s.gt = [
             s.gp[0] + d * sin(yaw) * cos(pitch),
@@ -4131,11 +4132,12 @@ class Trim(Widget):
 
 
 BH = 36
-WW, HH = 560, 577
+WW, HH = 560, 577 + BH
 VX, VY, VW, VH = 16, 90, 528, 297 + BH
+SY = VY + BH
 
 PAD_D = 84.0
-PAD_C = (VX + 18 + PAD_D / 2, VY + BH + 14 + PAD_D / 2)
+PAD_C = (VX + 18 + PAD_D / 2, SY + 14 + PAD_D / 2)
 PAD_TRAVEL = 0.3 * PAD_D
 
 
@@ -4267,7 +4269,7 @@ class Vwr(Base):
 
 
     def ring_down(s, x, y):
-        c = (VX + min(max(x, 0.0), 1.0) * VW, VY + min(max(y, 0.0), 1.0) * VH)
+        c = (VX + min(max(x, 0.0), 1.0) * VW, SY + min(max(y, 0.0), 1.0) * VH)
         r = s.rg
         if r is None:
             s.rg = {'c': list(c), 'g': c, 'a': 0.0, 'd': 1, 'w': None,
@@ -4281,7 +4283,7 @@ class Vwr(Base):
         r = s.rg
         if r is not None and r['d'] > 0:
             r['g'] = (VX + min(max(x, 0.0), 1.0) * VW,
-                      VY + min(max(y, 0.0), 1.0) * VH)
+                      SY + min(max(y, 0.0), 1.0) * VH)
 
     def ring_up(s):
         if s.rg is not None:
@@ -4342,14 +4344,10 @@ class Vwr(Base):
 
     def handle_press(s, x, y):
         blur()
-        if St.clip is not None and y * VH <= BH:
-            s.scrub = trimdown(x)
-            s.sx = x
-            return
         if flashing():
             return
-        cx, cy = VX + x * VW, VY + y * VH
-        if St.tops and cx >= CCX - 4 and cy >= TOPY - 4:
+        cx, cy = VX + x * VW, SY + y * VH
+        if St.tops and cx >= LKX - 4 and cy >= TOPY - 4:
             return
         if s.pad_hit(cx, cy):
             s.player.cstart()
@@ -4369,7 +4367,7 @@ class Vwr(Base):
             trimmove(s.scrub, x)
             return
         if s.pad:
-            s.pad_set(VX + x * VW, VY + y * VH)
+            s.pad_set(VX + x * VW, SY + y * VH)
             return
         if flashing():
             return
@@ -4448,6 +4446,8 @@ class St:
     paused = False
     cc = True
     ccb = None
+    ml = False
+    mlb = None
     tops = []
     subw = []
     subk = None
@@ -4576,13 +4576,15 @@ BOP = 0.7
 ICO = 0.9
 CCON = (0.0, 0.47, 0.84)
 CCOFF = (0.2, 0.2, 0.2)
-TOPY = VY + VH - 6 - 28
+TOPY = SY + VH - 6 - 28
 XBX = VX + VW - 6 - 28
 CCX = XBX - 4 - 28
+LKW = 40
+LKX = CCX - 4 - LKW
 
 SUBS = 0.75
 SUBX = VX + VW / 2
-SUBY = VY + BH + 8
+SUBY = SY + 8
 SUBW = VW - 2 * (PAD_D + 26)
 SUBPX = 7.0
 SUBPY = 3.0
@@ -4625,7 +4627,7 @@ def ctl():
         old.extend(e[0] for e in St.bar.fx)
     d.fx = [e for e in d.fx if e[0] not in old]
     bg = d.fimg(texture=gettexture('white'), position=(VX, VY),
-                size=(VW, BH), color=(0, 0, 0), opacity=0.55)
+                size=(VW, BH), color=(0.04, 0.04, 0.06), opacity=1.0)
     St.btn = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1), enable_sound=False, size=(
         28, 28), position=(VX + 6, VY + 4), label=SpecialChar.PLAY_BUTTON.value, text_scale=0.8, on_activate_call=toggle, opacity=BOP)
     St.stopic = [
@@ -4656,6 +4658,7 @@ def topbar():
     old = St.tops
     St.tops = []
     St.ccb = None
+    St.mlb = None
     for w in old:
         if w.exists():
             w.delete()
@@ -4668,11 +4671,15 @@ def topbar():
     St.ccb = d.fbtn(texture=gettexture('white'), color=CCON if St.cc else CCOFF, textcolor=tc,
                     enable_sound=False, size=(28, 28), position=(CCX, TOPY), label='CC',
                     text_scale=0.7, on_activate_call=ccflip, opacity=BOP)
+    mc = (1, 1, 1, 1.0 if St.ml else 0.6)
+    St.mlb = d.fbtn(texture=gettexture('white'), color=CCON if St.ml else CCOFF, textcolor=mc,
+                    enable_sound=False, size=(LKW, 28), position=(LKX, TOPY), label='LOOK',
+                    text_scale=0.6, on_activate_call=mlflip, opacity=BOP)
     xb = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1),
                 enable_sound=False, size=(28, 28), position=(XBX, TOPY),
                 label=SpecialChar.CLOSE.value, text_scale=0.8, on_activate_call=stopclip,
                 opacity=BOP)
-    St.tops = [St.ccb, xb]
+    St.tops = [St.mlb, St.ccb, xb]
 
 
 def ccload():
@@ -4698,6 +4705,30 @@ def ccflip():
     St.subk = None
     subs()
     notice('Subtitles on.' if St.cc else 'Subtitles off.', 1.5)
+
+
+def mlload():
+    try:
+        return bool(app.config.get('Flashback Mouse Look', False))
+    except Exception:
+        return False
+
+
+def mlflip():
+    St.ml = not St.ml
+    try:
+        app.config['Flashback Mouse Look'] = St.ml
+        app.config.commit()
+    except Exception:
+        pass
+    b = St.mlb
+    if b is not None and b.exists():
+        tc = (1, 1, 1, 1.0 if St.ml else 0.6)
+        buttonwidget(edit=b, color=CCON if St.ml else CCOFF, textcolor=tc)
+        if St.dlg is not None:
+            St.dlg.rebase(b, tc)
+    notice('Mouse look ON: drag turns the camera, like a mouse.' if St.ml
+           else 'Mouse look OFF: drag moves the world, like a map.', 2.0)
 
 
 def stopclip():
@@ -5272,9 +5303,9 @@ def tv(dlg):
         for c in range(22):
             g = random()
             St.sq.append(dlg.fimg(texture=gettexture('white'), position=(
-                VX + c * cw, VY + r * ch), size=(cw - 1, ch - 1), color=(g, g, g)))
+                VX + c * cw, SY + r * ch), size=(cw - 1, ch - 1), color=(g, g, g)))
     cx = VX + VW / 2
-    cy = VY + VH / 2
+    cy = SY + VH / 2
     dlg.fimg(texture=gettexture('white'), position=(cx - 220, cy - 56),
              size=(440, 112), color=(0, 0, 0), opacity=0.75)
     dlg.fimg(texture=gettexture('tv'), position=(cx - 200, cy - 36), size=(72, 72))
@@ -5342,6 +5373,7 @@ def opn(*_):
         St.ccb = None
         St.paused = False
         St.cc = ccload()
+        St.ml = mlload()
         St.seekj = 0
         St.over = False
         St.path = source()
@@ -5487,7 +5519,7 @@ def show(clip, tok):
         app.ui_v1.viewers.add(St.vid, viewer)
         St.pic = imagewidget(
             parent=St.root,
-            position=(VX, VY),
+            position=(VX, SY),
             size=(VW, VH),
             depiction_key=KEY,
             depiction_take_input=True,
