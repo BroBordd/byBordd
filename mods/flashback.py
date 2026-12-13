@@ -3190,23 +3190,24 @@ class Player:
 
 
 class Widget:
+    canvas = None
 
     def __init__(self):
         self.transitioning_out = False
         self.fx = []
 
     def fimg(self, **kw):
-        w = imagewidget(parent=self.root, **kw)
+        w = imagewidget(parent=self.root if self.canvas is None else self.canvas, **kw)
         self.fx.append([w, 'i', kw.get('opacity', 1.0)])
         return w
 
     def ftxt(self, **kw):
-        w = textwidget(parent=self.root, **kw)
+        w = textwidget(parent=self.root if self.canvas is None else self.canvas, **kw)
         self.fx.append([w, 't', kw.get('color', (1.0, 1.0, 1.0, 1.0))])
         return w
 
     def fbtn(self, **kw):
-        w = buttonwidget(parent=self.root, **kw)
+        w = buttonwidget(parent=self.root if self.canvas is None else self.canvas, **kw)
         self.fx.append([w, 'b', kw.get('textcolor', (1.0, 1.0, 1.0, 1.0)),
                         kw.get('opacity', 1.0)])
         return w
@@ -4245,7 +4246,7 @@ class Vwr(Base):
     def pad_make(s):
         tex = gettexture('circle')
         s.pad_base = imagewidget(
-            parent=St.root,
+            parent=St.stage,
             texture=tex,
             position=(PAD_C[0] - PAD_D / 2, PAD_C[1] - PAD_D / 2),
             size=(PAD_D, PAD_D),
@@ -4253,7 +4254,7 @@ class Vwr(Base):
             opacity=0.35,
         )
         s.pad_thumb = imagewidget(
-            parent=St.root,
+            parent=St.stage,
             texture=tex,
             position=(PAD_C[0] - PAD_D / 4, PAD_C[1] - PAD_D / 4),
             size=(PAD_D / 2, PAD_D / 2),
@@ -4363,7 +4364,7 @@ class Vwr(Base):
             imagewidget(edit=w, position=pos, size=(sz, sz), opacity=0.9 * e)
         elif St.root is not None and St.root.exists():
             r['w'] = imagewidget(
-                parent=St.root,
+                parent=St.stage,
                 texture=gettexture('circleOutline'),
                 position=pos,
                 size=(sz, sz),
@@ -4433,6 +4434,7 @@ class St:
     closing = False
     dlg = None
     root = None
+    stage = None
     token = 0
     status = None
     timer = None
@@ -4578,7 +4580,7 @@ def shut(*_):
         except Exception:
             pass
         St.sid = None
-    St.root = St.status = St.vlab = St.bar = St.tlab = None
+    St.root = St.stage = St.status = St.vlab = St.bar = St.tlab = None
     St.clip = None
     St.cache = {}
     St.acts = []
@@ -4672,7 +4674,7 @@ def ctl():
         d.fimg(texture=gettexture('white'), position=(VX + 21, VY + 12),
                size=(4, 12), color=(1, 1, 1), opacity=0.0),
     ]
-    St.bar = Trim(parent=d.root, position=(BX, BY), size=(BW, BT), color=(0.0, 0.47, 0.84))
+    St.bar = Trim(parent=St.stage, position=(BX, BY), size=(BW, BT), color=(0.0, 0.47, 0.84))
     d.kids.append(St.bar)
     St.tlab = d.ftxt(position=(VX + VW - 8, VY + BH / 2), size=(0, 0), text='0:00 / 0:00',
                      h_align='right', v_align='center', maxwidth=84, scale=0.7, color=(1, 1, 1))
@@ -5386,6 +5388,8 @@ def opn(*_):
         St.dlg = dlg
         St.root = dlg.root
         St.status = dlg.bodyw
+        St.stage = containerwidget(parent=dlg.root, size=(WW, HH), position=(0, 0), background=False)
+        dlg.canvas = St.stage
         y = HH - 36 - 12 - 44
         ya = y - 52
         ink = (0.15, 0.15, 0.15)
@@ -5403,7 +5407,7 @@ def opn(*_):
         St.sid = f'{SKEY}|{tyid()}'
         app.ui_v1.viewers.add(St.sid, Strip())
         St.spic = imagewidget(
-            parent=dlg.root,
+            parent=St.stage,
             position=(VX, VY),
             size=(VW, BH),
             depiction_key=SKEY,
@@ -5606,11 +5610,6 @@ def show(clip, tok):
         return
     try:
         keep = St.paused and St.playing
-        if St.astep is not None:
-            St.astep.shut_menu()
-        for k in St.dlg.kids:
-            if isinstance(k, RepPicker):
-                k.shut_menu()
         drop()
         St.snow = None
         viewer = Vwr(clip, St.ta, St.tb, St.seekj)
@@ -5618,7 +5617,7 @@ def show(clip, tok):
         St.vid = f'{KEY}|{tyid()}'
         app.ui_v1.viewers.add(St.vid, viewer)
         St.pic = imagewidget(
-            parent=St.root,
+            parent=St.stage,
             position=(VX, SY),
             size=(VW, VH),
             depiction_key=KEY,
