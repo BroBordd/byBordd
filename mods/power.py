@@ -123,6 +123,7 @@ class Power(TAB):
             if s.h:
                 tt = t if t.strip() else '...'
                 if t.strip() or not any(key[1] == a for key in s.hi):
+                    s.hi.pop((tt, a), None)
                     s.hi[(tt, a)] = (tt, p)
                 if tt != '...':
                     if ('...', a) in s.hi:
@@ -365,7 +366,7 @@ class Power(TAB):
                 pos=(x + 311 * sf, 445*zf),
                 style='bright'
             )
-            for i,e in enumerate(s.hi.items()):
+            for i,e in enumerate(reversed(list(s.hi.items()))):
                 if i < s.eii: continue
                 if i >= (s.eii+9): break
                 g,v = e
@@ -711,7 +712,7 @@ class Power(TAB):
                 pos=(x + 1092 * sf, 10),
                 style='bright'
             )
-            for i,e in enumerate(s.hi.items()):
+            for i,e in enumerate(reversed(list(s.hi.items()))):
                 if i < s.ii: continue
                 if i >= (s.ii+3): break
                 g,v = e
