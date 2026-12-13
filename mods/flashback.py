@@ -3394,6 +3394,7 @@ class Dropdown(Widget):
             size=(width + 4.0, view + 14.0),
             border_opacity=0.0,
             highlight=False,
+            color=self.accent_color,
             simple_culling_v=4.0
         )
         menu = bui.containerwidget(
