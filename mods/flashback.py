@@ -37,8 +37,8 @@ from threading import Event, Lock, Thread
 from time import monotonic, strftime
 from struct import error as struct_error, pack as spack, unpack_from
 from random import random
-from os.path import basename, exists, getsize, join
-from os import remove
+from os.path import basename, exists, getmtime, getsize, join
+from os import listdir, remove
 from hashlib import blake2b
 from json import loads as jloads
 from math import asin, atan2, cos, degrees, floor, radians, sin, sqrt, tan
@@ -1455,6 +1455,11 @@ LOCK = Lock()
 
 def rd(path, cap=MAXB, prog=None, act=None, jump=True, ev=None):
     with LOCK:
+        if ev is not None and ev.is_set():
+            return None
+        if RET.get('path') != path:
+            RET.clear()
+            RET['path'] = path
         return rdl(path, cap, prog, act, jump, ev)
 
 
@@ -1469,6 +1474,7 @@ def rdl(path, cap, prog, act, jump, ev):
         S = RET.get('S')
         if not okst(S, d):
             RET.clear()
+            RET['path'] = path
             S = RET['S'] = newscan(p)
         acts = scan(d, S, prog, ev)
         if acts is None:
@@ -3252,7 +3258,8 @@ class Dropdown(Widget):
         color: tuple[float, float, float] = (1.0, 1.0, 1.0),
         textcolor: tuple[float, float, float] = (0.1, 0.1, 0.1),
         accent_color: tuple[float, float, float] = (0.0, 0.47, 0.84),
-        on_value_change: 'Callable[[int, str], None] | None' = None
+        on_value_change: 'Callable[[int, str], None] | None' = None,
+        max_h: float = 240.0
     ):
         super().__init__()
         self.parent = parent
@@ -3269,6 +3276,8 @@ class Dropdown(Widget):
         self.anim_t = 0.0
         self.anim_timer = None
         self.flyout = None
+        self.max_h = max_h
+        self.menu_h = 0.0
 
         self.border_col = (0.65, 0.65, 0.65)
         self.border_thick = 1.2
@@ -3307,6 +3316,7 @@ class Dropdown(Widget):
             position=(14, 0),
             size=(size[0] - 50, size[1]),
             text=self.choices[self.selected_index],
+            literal=True,
             v_align='center',
             h_align='left',
             color=self.textcolor,
@@ -3350,32 +3360,46 @@ class Dropdown(Widget):
     def build_flyout(self):
         self.kill_flyout()
 
-        flyout_pos = (
-            self.position[0],
-            self.position[1] - self.total_menu_h
-        )
+        pad = 4.0
+        width = self.size[0]
+        inner = width - 12.0
+        view = min(self.total_menu_h, self.max_h)
+        self.menu_h = view + pad * 2
 
         self.flyout = bui.containerwidget(
             parent=self.parent,
-            size=(self.size[0], self.total_menu_h),
-            position=flyout_pos,
+            size=(width, self.menu_h),
+            position=(self.position[0], self.position[1] - self.menu_h),
             background=False
         )
         self.menu_border = bui.imagewidget(
             parent=self.flyout,
             texture=bui.gettexture('white'),
-            size=(self.size[0], 0),
-            position=(0, self.total_menu_h),
+            size=(width, 0),
+            position=(0, self.menu_h),
             color=self.border_col,
             opacity=0.0
         )
         self.menu_bg = bui.imagewidget(
             parent=self.flyout,
             texture=bui.gettexture('white'),
-            size=(self.size[0] - self.border_thick * 2, 0),
-            position=(self.border_thick, self.total_menu_h),
+            size=(width - self.border_thick * 2, 0),
+            position=(self.border_thick, self.menu_h),
             color=self.color,
             opacity=0.0
+        )
+        scroll = bui.scrollwidget(
+            parent=self.flyout,
+            position=(-6.0, pad - 7.0),
+            size=(width + 4.0, view + 14.0),
+            border_opacity=0.0,
+            highlight=False,
+            simple_culling_v=4.0
+        )
+        menu = bui.containerwidget(
+            parent=scroll,
+            size=(inner, self.total_menu_h),
+            background=False
         )
 
         self.item_bgs = []
@@ -3386,16 +3410,16 @@ class Dropdown(Widget):
         for i, text in enumerate(self.choices):
             item_y = self.total_menu_h - (i + 1) * self.item_h
             tint = bui.imagewidget(
-                parent=self.flyout,
+                parent=menu,
                 texture=bui.gettexture('white'),
-                size=(self.size[0] - self.border_thick * 2, self.item_h),
+                size=(inner - self.border_thick, self.item_h),
                 position=(self.border_thick, item_y),
                 color=(0.88, 0.88, 0.88),
                 opacity=0.0
             )
             self.item_bgs.append(tint)
             bar = bui.imagewidget(
-                parent=self.flyout,
+                parent=menu,
                 texture=bui.gettexture('white'),
                 size=(3.5, self.item_h * 0.55),
                 position=(self.border_thick + 2, item_y + self.item_h * 0.225),
@@ -3404,26 +3428,30 @@ class Dropdown(Widget):
             )
             self.item_bars.append(bar)
             txt = bui.textwidget(
-                parent=self.flyout,
+                parent=menu,
                 position=(16, item_y),
-                size=(self.size[0] - 32, self.item_h),
+                size=(inner - 24, self.item_h),
                 text=text,
+                literal=True,
                 v_align='center',
                 h_align='left',
                 color=(*self.textcolor, 0.0),
-                maxwidth=self.size[0] - 32
+                maxwidth=inner - 24
             )
             self.item_texts.append(txt)
             btn = bui.buttonwidget(
-                parent=self.flyout,
+                parent=menu,
                 texture=bui.gettexture('empty'),
                 enable_sound=False,
                 label='',
-                size=(self.size[0], self.item_h),
+                size=(inner, self.item_h),
                 position=(0, item_y),
                 on_activate_call=bui.CallPartial(self.select, i)
             )
             self.item_btns.append(btn)
+
+        bui.containerwidget(
+            edit=menu, visible_child=self.item_btns[self.selected_index])
 
     def kill_flyout(self):
         if self.flyout and self.flyout.exists():
@@ -3485,8 +3513,8 @@ class Dropdown(Widget):
         if not self.flyout or not self.flyout.exists():
             return
 
-        curr_h = self.total_menu_h * self.anim_t
-        bg_y = self.total_menu_h - curr_h
+        curr_h = self.menu_h * self.anim_t
+        bg_y = self.menu_h - curr_h
 
         bui.imagewidget(
             self.menu_border,
@@ -3501,22 +3529,12 @@ class Dropdown(Widget):
             opacity=self.anim_t
         )
 
-        for i in range(len(self.choices)):
-            item_threshold = (i + 0.2) * self.item_h
-            if curr_h > item_threshold:
-                item_fade = min(1.0, (curr_h - item_threshold) / (self.item_h * 0.8))
-            else:
-                item_fade = 0.0
-
-            alpha = item_fade * self.anim_t
+        alpha = self.anim_t * self.anim_t
+        for i in range(len(self.item_texts)):
+            picked = i == self.selected_index
             bui.textwidget(self.item_texts[i], color=(*self.textcolor, alpha))
-
-            if i == self.selected_index:
-                bui.imagewidget(self.item_bgs[i], opacity=alpha * 0.45)
-                bui.imagewidget(self.item_bars[i], opacity=alpha)
-            else:
-                bui.imagewidget(self.item_bgs[i], opacity=0.0)
-                bui.imagewidget(self.item_bars[i], opacity=0.0)
+            bui.imagewidget(self.item_bgs[i], opacity=alpha * 0.45 if picked else 0.0)
+            bui.imagewidget(self.item_bars[i], opacity=alpha if picked else 0.0)
 
     def delete(self, hard=True):
         self.anim_timer = None
@@ -3530,23 +3548,15 @@ class Dropdown(Widget):
 class ActPicker(Dropdown):
 
     def __init__(self, parent, choices, room, **kw):
-        super().__init__(parent, choices, **kw)
-        self.room = room
-        self.full_h = self.item_h
+        super().__init__(parent, choices, max_h=room, **kw)
         self.life_timer = bui.AppTimer(1 / 30, self.watch, repeat=True)
 
     def set(self, choices, index):
         self.shut_menu()
         self.choices = choices
         self.selected_index = index
-        self.item_h = min(self.full_h, self.room / len(choices))
         self.total_menu_h = self.item_h * len(choices)
         bui.textwidget(edit=self.header_label, text=choices[index])
-
-    def build_flyout(self):
-        super().build_flyout()
-        for w in self.item_texts:
-            bui.textwidget(edit=w, scale=min(1.0, self.item_h / 32.0))
 
     def kill_flyout(self):
         if (self.flyout and self.flyout.exists()
@@ -3576,6 +3586,38 @@ class ActPicker(Dropdown):
             bui.imagewidget(edit=w, opacity=f)
         bui.textwidget(edit=self.header_label, color=(*self.textcolor, f))
         bui.textwidget(edit=self.header_arrow, color=(0.3, 0.3, 0.3, f))
+
+
+LASTREP = '__lastReplay.brp'
+NOREP = 'No replays found'
+
+
+def replist():
+    d = get_replays_dir()
+    found = []
+    try:
+        for n in listdir(d):
+            if n.lower().endswith('.brp'):
+                try:
+                    found.append((n != LASTREP, -getmtime(join(d, n)), n))
+                except OSError:
+                    pass
+    except OSError:
+        exception('replist')
+    return [x[2] for x in sorted(found)]
+
+
+class RepPicker(ActPicker):
+
+    def __init__(self, parent, room, **kw):
+        super().__init__(parent, replist() or [NOREP], room, **kw)
+
+    def toggle(self):
+        if not self.is_open:
+            cur = self.choices[self.selected_index]
+            names = replist() or [NOREP]
+            self.set(names, names.index(cur) if cur in names else 0)
+        super().toggle()
 
 
 class TextBox(Widget):
@@ -4401,6 +4443,7 @@ class St:
     tb = 0.0
     t0 = (0.0, 0.0)
     rlab = None
+    vlab = None
     path = None
     note = ''
     evt = None
@@ -4535,7 +4578,10 @@ def shut(*_):
         except Exception:
             pass
         St.sid = None
-    St.root = St.status = St.rlab = St.bar = St.tlab = None
+    St.root = St.status = St.rlab = St.vlab = St.bar = St.tlab = None
+    St.clip = None
+    St.cache = {}
+    St.acts = []
     St.strip = []
     St.btn = St.astep = None
     St.stopic = []
@@ -5330,7 +5376,7 @@ def opn(*_):
         St.zoom = max(0.4, min(1.6, vw * 0.92 / WW, vh * 0.9 / HH))
         dlg = Dialog(
             title='Flashback',
-            text='Reading __lastReplay.brp ...',
+            text='Reading replay ...',
             alab=None,
             elab='Export BRP',
             ecall=exp,
@@ -5346,12 +5392,18 @@ def opn(*_):
         St.root = dlg.root
         St.status = dlg.bodyw
         y = HH - 36 - 12 - 44
-        y2 = y - 52
+        ya = y - 52
+        y2 = ya - 52
         ink = (0.15, 0.15, 0.15)
-        dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Activity', h_align='left',
+        dlg.ftxt(position=(16, y + 22), size=(0, 0), text='Replay', h_align='left',
                  v_align='center', maxwidth=150, scale=0.9, color=ink)
-        St.astep = ActPicker(dlg.root, ['Reading ...'], y - 8,
-                             position=(170, y), size=(WW - 186, 44), on_value_change=pickact)
+        picker = RepPicker(dlg.root, min(320.0, y - 8),
+                           position=(170, y), size=(WW - 186, 44), on_value_change=repfile)
+        dlg.kids.append(picker)
+        dlg.ftxt(position=(16, ya + 22), size=(0, 0), text='Activity', h_align='left',
+                 v_align='center', maxwidth=150, scale=0.9, color=ink)
+        St.astep = ActPicker(dlg.root, ['Reading ...'], ya - 8,
+                             position=(170, ya), size=(WW - 186, 44), on_value_change=pickact)
         dlg.kids.append(St.astep)
         dlg.ftxt(position=(16, y2 + 22), size=(0, 0), text='Selected clip',
                  h_align='left', v_align='center', maxwidth=150, scale=0.9, color=ink)
@@ -5384,12 +5436,12 @@ def opn(*_):
         St.inv = camload()
         St.seekj = 0
         St.over = False
-        St.path = source()
+        name = picker.choices[picker.selected_index]
+        St.path = join(get_replays_dir(), LASTREP if name == NOREP else name)
         St.note = ''
-        vl = vinfo(St.path)
-        if vl:
-            dlg.ftxt(position=(WW - 46, HH - 18), size=(0, 0), text=vl, h_align='right',
-                     v_align='center', maxwidth=WW - 190, scale=0.6, color=(0.35, 0.35, 0.35))
+        St.vlab = dlg.ftxt(position=(WW - 46, HH - 18), size=(0, 0), text=vinfo(St.path),
+                           h_align='right', v_align='center', maxwidth=WW - 190, scale=0.6,
+                           color=(0.35, 0.35, 0.35))
         St.evt = None
         St.cam0 = None
         St.clip = None
@@ -5399,13 +5451,57 @@ def opn(*_):
         St.cache = {}
         St.size = 0
         St.prog = [0.0]
-        St.ev = Event()
         ctl()
-        St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
-        Thread(target=work, args=(St.path, St.token, St.prog, St.ev), daemon=True).start()
+        readrep()
     except Exception:
         exception('x')
         screenmessage('Flashback failed (see log)', color=(1, 0.3, 0.3))
+
+
+def readrep():
+    St.prog = [0.0]
+    St.ev = Event()
+    St.scant = AppTimer(1 / 20, scanpoll, repeat=True)
+    Thread(target=work, args=(St.path, St.token, St.prog, St.ev), daemon=True).start()
+
+
+def repfile(_, name):
+    if name == NOREP or St.root is None or not St.root.exists():
+        return
+    path = join(get_replays_dir(), name)
+    if path == St.path:
+        return
+    St.token += 1
+    if St.ev is not None:
+        St.ev.set()
+    x = St.xdlg
+    if x is not None and not x.transitioning_out:
+        x.dismiss()
+    drop()
+    St.path = path
+    St.clip = None
+    St.ta = St.tb = 0.0
+    St.t0 = (0.0, 0.0)
+    St.acts = []
+    St.actidx = 0
+    St.cache = {}
+    St.size = 0
+    St.seekj = 0
+    St.cam0 = None
+    St.evt = None
+    St.note = ''
+    if St.astep is not None:
+        St.astep.set(['Reading ...'], 0)
+    St.bar.setrange(0, 0, 0)
+    St.bar.setbuf(0.0)
+    rlabel()
+    setbtn(False)
+    topbar()
+    St.snow = AppTimer(1 / 30, snow, repeat=True)
+    if St.vlab is not None and St.vlab.exists():
+        textwidget(edit=St.vlab, text=vinfo(path))
+    say('Reading replay ...')
+    readrep()
 
 
 def work(path, tok, prog, ev):
@@ -5424,12 +5520,14 @@ def fin(tok, res):
     if res[0] == 'cut':
         return
     if res[0] == 'err':
+        St.astep.set(['Unavailable'], 0)
         say(f'Could not read replay: {res[1]}')
         return
     St.bar.setbuf(1.0)
     clip = res[1]
     if not clip.frames or clip.scene is None:
-        say('Nothing to show yet: the last replay has no action in it.')
+        St.astep.set(['Unavailable'], 0)
+        say('Nothing to show: this replay has no action in it.')
         return
     St.acts = clip.acts
     St.size = clip.size
@@ -5519,6 +5617,11 @@ def show(clip, tok):
         return
     try:
         keep = St.paused and St.playing
+        if St.astep is not None:
+            St.astep.shut_menu()
+        for k in St.dlg.kids:
+            if isinstance(k, RepPicker):
+                k.shut_menu()
         drop()
         St.snow = None
         viewer = Vwr(clip, St.ta, St.tb, St.seekj)
@@ -5557,34 +5660,6 @@ def show(clip, tok):
         say(f'Failed: {type(e).__name__}: {e}')
 
 
-WATCH = {}
-
-
-def islegacy(path):
-    try:
-        with open(path, 'rb') as f:
-            h = f.read(6)
-        return (len(h) == 6 and unpack_from('<I', h, 0)[0] == 83749
-                and LEG_MIN <= unpack_from('<H', h, 4)[0] <= LEG_MAX)
-    except Exception:
-        return False
-
-
-def source():
-    last = join(get_replays_dir(), '__lastReplay.brp')
-    try:
-        import bascenev1 as bs
-        p = WATCH.get('p')
-        if p and bs.is_in_replay():
-            if not (p.startswith(('/', '\\')) or p[1:2] == ':'):
-                p = join(get_replays_dir(), p)
-            if exists(p) and islegacy(p):
-                return p
-    except Exception:
-        exception('src')
-    return last
-
-
 def patch():
     cls = InGameMenuWindow
     o = cls._get_custom_menu_entries
@@ -5599,18 +5674,6 @@ def patch():
     entries.rcp = True
     cls._get_custom_menu_entries = entries
 
-    try:
-        import bascenev1 as bs
-        n = bs.new_replay_session
-        if not getattr(n, 'rcp', False):
-            def nrs(file_name, *a, **k):
-                WATCH['p'] = file_name
-                return n(file_name, *a, **k)
-
-            nrs.rcp = True
-            bs.new_replay_session = nrs
-    except Exception:
-        exception('nrs')
 
 # ba_meta require api 9
 # ba_meta export babase.Plugin
