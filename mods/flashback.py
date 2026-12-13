@@ -3,9 +3,14 @@
 # Bug? Feedback? Discord >> @BrotherBoard
 
 """
-Flashback v1.0.0 - Clip That!
+Flashback v1.1.0
 
-Adds a button to pause menu to play or export a trimmed clip from your last replay.
+Adds a Flashback button to the pause menu for viewing, trimming and exporting
+clips from your replays.
+
+Choose any saved replay (the last one is selected by default), including 1.7
+legacy replays, preview it with camera controls and subtitles, and export the
+selected range as a new replay.
 """
 
 from efro.dataclassio import dataclass_from_json, dataclass_to_json
@@ -54,7 +59,7 @@ except ImportError:
 plugman = dict(
     plugin_name="flashback",
     description=(
-        "Adds a button to pause menu to play or export a trimmed clip from your last replay."
+        "Adds a pause menu button to view, trim and export clips from your replays."
     ),
     external_url="https://BroBordd.github.io/byBordd",
     authors=[
@@ -65,8 +70,8 @@ plugman = dict(
             "github": "BroBordd",
         },
     ],
-    version='1.0.0',
-    min_engine_build=23026,
+    version='1.1.0',
+    min_engine_build=23068,
 )
 
 
