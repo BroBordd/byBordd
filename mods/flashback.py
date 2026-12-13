@@ -2997,7 +2997,7 @@ class Player:
                 s.unfollow('Stopped following (camera moved).')
         hf = 2 * atan2(tan(radians(s.FOV) / 2) * s.ASP, 1.0)
         vf = radians(s.FOV)
-        sg = -1.0 if St.ml else 1.0
+        sg = 1.0 if St.inv else -1.0
         yaw = pr['yaw'] + sg * dx * hf
         pitch = max(-1.4, min(1.4, pr['pitch'] - sg * dy * vf))
         d = pr['dist']
@@ -3327,7 +3327,7 @@ class Dropdown(Widget):
             parent=self.root,
             position=(size[0] - 32, 0),
             size=(24, size[1]),
-            text=bui.charstr(bui.SpecialChar.DOWN_ARROW),
+            text=bui.SpecialChar.DOWN_ARROW.value,
             color=(0.3, 0.3, 0.3),
             scale=0.75,
             v_align='center',
@@ -4446,8 +4446,9 @@ class St:
     paused = False
     cc = True
     ccb = None
-    ml = False
+    inv = False
     mlb = None
+    mli = []
     tops = []
     subw = []
     subk = None
@@ -4659,6 +4660,7 @@ def topbar():
     St.tops = []
     St.ccb = None
     St.mlb = None
+    St.mli = []
     for w in old:
         if w.exists():
             w.delete()
@@ -4671,15 +4673,15 @@ def topbar():
     St.ccb = d.fbtn(texture=gettexture('white'), color=CCON if St.cc else CCOFF, textcolor=tc,
                     enable_sound=False, size=(28, 28), position=(CCX, TOPY), label='CC',
                     text_scale=0.7, on_activate_call=ccflip, opacity=BOP)
-    mc = (1, 1, 1, 1.0 if St.ml else 0.6)
-    St.mlb = d.fbtn(texture=gettexture('white'), color=CCON if St.ml else CCOFF, textcolor=mc,
-                    enable_sound=False, size=(LKW, 28), position=(LKX, TOPY), label=SpecialChar.EYE_BALL.value,
-                    text_scale=0.8, on_activate_call=mlflip, opacity=BOP)
+    St.mlb = d.fbtn(texture=gettexture('white'), color=CCON if St.inv else CCOFF, textcolor=(1, 1, 1, 1),
+                    enable_sound=False, size=(LKW, 28), position=(LKX, TOPY), label='',
+                    on_activate_call=camflip, opacity=BOP)
+    St.mli = lookicon(d, LKX + LKW / 2, TOPY + 14, ICO if St.inv else ICO * 0.65)
     xb = d.fbtn(texture=gettexture('white'), color=(0.2, 0.2, 0.2), textcolor=(1, 1, 1, 1),
                 enable_sound=False, size=(28, 28), position=(XBX, TOPY),
                 label=SpecialChar.CLOSE.value, text_scale=0.8, on_activate_call=stopclip,
                 opacity=BOP)
-    St.tops = [St.mlb, St.ccb, xb]
+    St.tops = [St.mlb, *St.mli, St.ccb, xb]
 
 
 def ccload():
@@ -4707,28 +4709,45 @@ def ccflip():
     notice('Subtitles on.' if St.cc else 'Subtitles off.', 1.5)
 
 
-def mlload():
+def camload():
     try:
-        return bool(app.config.get('Flashback Mouse Look', False))
+        return bool(app.config.get('Flashback Camera Inverted', False))
     except Exception:
         return False
 
 
-def mlflip():
-    St.ml = not St.ml
+def lookicon(d, cx, cy, o):
+    tex = gettexture('white')
+    parts = [
+        d.fimg(texture=gettexture('circleOutline'), position=(cx - 9, cy - 9),
+               size=(18, 18), color=(1, 1, 1), opacity=o),
+        d.fimg(texture=gettexture('circle'), position=(cx - 3, cy - 3),
+               size=(6, 6), color=(1, 1, 1), opacity=o),
+    ]
+    for x, y, w, h in ((cx - 1, cy + 8, 2, 5), (cx - 1, cy - 13, 2, 5),
+                       (cx - 13, cy - 1, 5, 2), (cx + 8, cy - 1, 5, 2)):
+        parts.append(d.fimg(texture=tex, position=(x, y), size=(w, h),
+                            color=(1, 1, 1), opacity=o))
+    return parts
+
+
+def camflip():
+    St.inv = not St.inv
     try:
-        app.config['Flashback Mouse Look'] = St.ml
+        app.config['Flashback Camera Inverted'] = St.inv
         app.config.commit()
     except Exception:
         pass
     b = St.mlb
     if b is not None and b.exists():
-        tc = (1, 1, 1, 1.0 if St.ml else 0.6)
-        buttonwidget(edit=b, color=CCON if St.ml else CCOFF, textcolor=tc)
-        if St.dlg is not None:
-            St.dlg.rebase(b, tc)
-    notice('Mouse look ON: drag turns the camera, like a mouse.' if St.ml
-           else 'Mouse look OFF: drag moves the world, like a map.', 2.0)
+        buttonwidget(edit=b, color=CCON if St.inv else CCOFF)
+    o = ICO if St.inv else ICO * 0.65
+    for w in St.mli:
+        if w.exists():
+            imagewidget(edit=w, opacity=o)
+            if St.dlg is not None:
+                St.dlg.rebase(w, o)
+    notice('Camera control: Inverted' if St.inv else 'Camera control: Direct', 1.5)
 
 
 def stopclip():
@@ -5373,7 +5392,7 @@ def opn(*_):
         St.ccb = None
         St.paused = False
         St.cc = ccload()
-        St.ml = mlload()
+        St.inv = camload()
         St.seekj = 0
         St.over = False
         St.path = source()
