@@ -4446,7 +4446,7 @@ class St:
     paused = False
     cc = True
     ccb = None
-    inv = False
+    inv = True
     mlb = None
     mli = []
     tops = []
@@ -4711,9 +4711,9 @@ def ccflip():
 
 def camload():
     try:
-        return bool(app.config.get('Flashback Camera Inverted', False))
+        return bool(app.config.get('Flashback Camera Inverted', True))
     except Exception:
-        return False
+        return True
 
 
 def lookicon(d, cx, cy, o):
