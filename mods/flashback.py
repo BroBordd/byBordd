@@ -1674,7 +1674,90 @@ def subev(plan, sid, ms):
     return out
 
 
-def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True):
+def solo(its, tl, sid=None, only=None):
+    if only is None:
+        cnt = Counter()
+        now = {}
+        for k, _, op, a, _ in its:
+            if k != 1 or a is None:
+                continue
+            if op == 2:
+                cnt[a[0]] += 1
+                now[a[0]] = cnt[a[0]]
+            elif op == 6 and (sid is None or a[0] == sid):
+                only = (a[0], now.get(a[0]))
+    if only is None:
+        return its, tl
+    cnt = Counter()
+    first = None
+    sc = {}
+    nodes = {}
+    res = {}
+    hide = False
+    out = []
+    times = []
+    for x, t in zip(its, tl):
+        k, rc, op, a, pre = x
+        if k != 1:
+            out.append(x)
+            times.append(t)
+            continue
+        drop = False
+        add = None
+        r = Cur(rc, 1)
+        try:
+            if op == 2:
+                cnt[a[0]] += 1
+                me = (a[0], cnt[a[0]])
+                first = first or me
+                drop = sc[a[0]] = me != first and me != only
+                if me == only:
+                    add = b'\x06' + zz(a[0])
+            elif op == 3:
+                drop = sc.pop(a[0], False)
+            elif op == 6:
+                hide = sc.get(a[0], False)
+                drop = hide or (a[0], cnt[a[0]]) == only
+            elif op == 1:
+                drop = sc.get(a[0], False)
+            elif op == 65:
+                if sc.get(a[0], False):
+                    x = (1, b'\x00' + zz(a[1]), 0, (a[1],), pre)
+            elif op == 4:
+                drop = nodes[a[2]] = sc.get(a[0], False)
+            elif op == 66:
+                drop = nodes[a[0][2]] = sc.get(a[0][0], False)
+            elif op in RADD:
+                drop = res[(RADD[op], a[1])] = sc.get(a[0], False)
+            elif op in RREM:
+                drop = res.pop((RREM[op], a[0]), False)
+            elif op == 10:
+                drop = res.get((8, a[0]), False)
+            elif op == 7:
+                drop = nodes.pop(a[0], False)
+            elif op == 19:
+                drop = nodes.get(a[0], False) or nodes.get(a[2], False)
+            elif op in (5, 20) or op in ATTR:
+                drop = nodes.get(a[0] if a is not None else r.i(), False)
+            elif op in (45, 46):
+                drop = res.get((15, r.i()), False)
+            elif op in (47, 54):
+                drop = hide
+            elif op == 51:
+                tex = (r.i(), r.i())
+                drop = any(res.get((11, i), False) for i in tex)
+        except (IndexError, TypeError, ValueError):
+            pass
+        if not drop:
+            out.append(x)
+            times.append(t)
+        if add:
+            out.append((1, add, 6, (only[0],), pre))
+            times.append(t)
+    return out, times
+
+
+def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True, only=None):
     d = ld(src, size)
     p = header(d)[2]
     its = []
@@ -1720,6 +1803,7 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=Non
             tl.append(t)
         if fin:
             break
+    its, tl = solo(its, tl, sid, only)
     cut = next((i for i, x in enumerate(its) if not x[4]), len(its))
     cur = {}
     scur = {}
@@ -5310,6 +5394,7 @@ def xgo(a, b, default, clip, act):
     ms = cm + t0
     end = em + t0 if fe < len(clip.ts) else None
     until = (act.sid, act.nth) if act is not None and not act.cur else None
+    only = (act.sid, act.nth) if act is not None else None
     plan = None
     if getattr(xd, 'cap', False) and clip.chat:
         try:
@@ -5317,7 +5402,7 @@ def xgo(a, b, default, clip, act):
         except Exception:
             exception('subplan')
     keys = bool(getattr(xd, 'keys', True))
-    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys), daemon=True).start()
+    Thread(target=xwork, args=(St.path, out, ms, clip.size, ev, St.token, until, end, plan, clip.scene, keys, only), daemon=True).start()
 
 
 def xgone():
@@ -5329,9 +5414,9 @@ def xgone():
     St.xev = None
 
 
-def xwork(src, out, ms, size, ev, tok, until=None, end=None, plan=None, sid=None, keys=True):
+def xwork(src, out, ms, size, ev, tok, until=None, end=None, plan=None, sid=None, keys=True, only=None):
     try:
-        xport(src, out, ms, size, ev, until, end, plan, sid, keys)
+        xport(src, out, ms, size, ev, until, end, plan, sid, keys, only)
         if ev.is_set():
             try:
                 remove(out)
