@@ -3825,7 +3825,7 @@ class Dialog(Widget):
     BMN = 0.85
     BMX = 1.0
 
-    def __init__(self, parent=None, title='Dialog', text='', alab='OK', acall=None, clab='Cancel', ccall=None, color=(0.94, 0.94, 0.94), size=(420, 240), keep=False, rect=None, tscale=1.0, zoom=1.0, onx=None, elab=None, ecall=None):
+    def __init__(self, parent=None, title='Dialog', text='', alab='OK', acall=None, clab='Cancel', ccall=None, color=(0.94, 0.94, 0.94), size=(420, 240), keep=False, rect=None, tscale=1.0, zoom=1.0, onx=None, elab=None, ecall=None, cstay=False):
         pize = size
         margin = 16
         tbh = 36
@@ -3891,6 +3891,7 @@ class Dialog(Widget):
         self.bgap = bgap
         self.fval = 0.0
         self.cbtn = self.act = self.ebtn = None
+        self.cstay = cstay
         self.mkbtns(alab, acall, clab, ccall, elab, ecall)
         containerwidget(edit=self.root, cancel_button=self.xbtn)
         self.kids = []
@@ -3916,7 +3917,7 @@ class Dialog(Widget):
             self.ctc = (1, 1, 1)
             fx_, fw_ = bfit(cx, bsz[0])
             self.cbtn = buttonwidget(parent=self.root, texture=gettexture('white'), color=(0.45, 0.45, 0.45), textcolor=(
-                *self.ctc, fv), enable_sound=False, size=(fw_, bsz[1]), position=(fx_, bty), label=clab, text_scale=0.8, on_activate_call=CallPartial(self.press, ccall), opacity=fv)
+                *self.ctc, fv), enable_sound=False, size=(fw_, bsz[1]), position=(fx_, bty), label=clab, text_scale=0.8, on_activate_call=CallPartial(self.press, ccall, self.cstay), opacity=fv)
             ax = cx - bgap - bsz[0]
         else:
             ax = rip - bsz[0]
@@ -5458,7 +5459,8 @@ def opn(*_):
             elab='Export BRP',
             ecall=exp,
             clab='Sync',
-            ccall=opn,
+            ccall=sync,
+            cstay=True,
             size=(WW, HH),
             keep=True,
             rect=(16, 52, WW - 32, 34),
@@ -5547,6 +5549,29 @@ def repfile(_, name):
     path = join(get_replays_dir(), name)
     if path == St.path:
         return
+    reload(path)
+
+
+def sync(*_):
+    if St.root is None or not St.root.exists():
+        return
+    try:
+        pk = next((k for k in St.dlg.kids if isinstance(k, RepPicker)), None)
+        name = LASTREP
+        if pk is not None:
+            cur = pk.choices[pk.selected_index]
+            names = replist() or [NOREP]
+            pk.set(names, names.index(cur) if cur in names else 0)
+            name = pk.choices[pk.selected_index]
+            if name == NOREP:
+                name = LASTREP
+        reload(join(get_replays_dir(), name))
+    except Exception:
+        exception('x')
+        screenmessage('Sync failed (see log)', color=(1, 0.3, 0.3))
+
+
+def reload(path):
     St.token += 1
     if St.ev is not None:
         St.ev.set()
