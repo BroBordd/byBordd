@@ -503,28 +503,61 @@ def lmsg(m):
     return bytes(m)
 
 
-def lconv(d):
-    out = bytearray(spack('<IHI', 83749, LOUT, 0))
-    it = records(d, 6)
-    n = 0
+LEG = {}
+LEGLOCK = Lock()
+LEGSHARE = 0.72
+
+
+def lconv(d, path, prog=None, ev=None):
+    C = LEG.get('c')
+    if (C is None or C['path'] != path or C['pos'] > len(d)
+            or C['fp'] != fprint(d, C['pos'])):
+        LEG.clear()
+        C = LEG['c'] = {'path': path, 'pos': 6, 'n': 0, 'fp': fprint(d, 6),
+                        'out': bytearray(spack('<IHI', 83749, LOUT, 0))}
+    start = C['pos']
+    total = max(1, len(d) - start)
+    mark = [start]
+    it = records(d, start, mark)
+    cut = False
     for r in it:
+        if ev is not None and ev.is_set():
+            cut = True
+            break
+        end = mark[0]
         try:
-            out += frame(lmsg(decode(r)))
+            C['out'] += frame(lmsg(decode(r)))
         except (ValueError, IndexError, struct_error) as e:
             if next(it, None) is not None:
-                raise ValueError(f'legacy replay record {n}: {e}') from e
+                raise ValueError(f'legacy replay record {C["n"]}: {e}') from e
             break
-        n += 1
-    return bytes(out)
+        C['pos'] = end
+        C['n'] += 1
+        if prog is not None:
+            prog[0] = LEGSHARE * (end - start) / total
+    C['fp'] = fprint(d, C['pos'])
+    return None if cut else bytes(C['out'])
 
 
-def ld(path, size=None, cap=None):
+def ld(path, size=None, cap=None, prog=None, ev=None):
     with open(path, 'rb') as f:
         d = f.read(cap) if cap else f.read()
     if (len(d) >= 6 and unpack_from('<I', d, 0)[0] == 83749
             and LEG_MIN <= unpack_from('<H', d, 4)[0] <= LEG_MAX):
-        d = lconv(d)
+        with LEGLOCK:
+            d = lconv(d, path, prog, ev)
+        if d is None:
+            return None
     return d[:size] if size else d
+
+
+class Span:
+    def __init__(s, prog):
+        s.prog = prog
+        s.lo = prog[0]
+
+    def __setitem__(s, i, v):
+        s.prog[i] = s.lo + (1.0 - s.lo) * v
 
 
 def legjson(v):
@@ -1474,7 +1507,12 @@ def rd(path, cap=MAXB, prog=None, act=None, jump=True, ev=None):
 
 
 def rdl(path, cap, prog, act, jump, ev):
-    d = ld(path, cap=cap)
+    d = ld(path, cap=cap, prog=prog, ev=ev)
+    if d is None:
+        return None
+    top = prog
+    if prog is not None:
+        prog = Span(prog)
     tread = monotonic()
     hdr = header(d)
     p = hdr[2]
@@ -1491,8 +1529,7 @@ def rdl(path, cap, prog, act, jump, ev):
             return None
         S['tr'] = tread
         act = next((x for x in acts if x.cur), None)
-        if act is not None:
-            base = 0.9
+        base = 0.9
     key = (act.sid, act.off) if act is not None else None
     parts = RET.setdefault('parts', {})
     P = parts.get(key)
@@ -1505,7 +1542,7 @@ def rdl(path, cap, prog, act, jump, ev):
         return None
     clip = build(P, d, hdr, acts, act, cap)
     if act is not None and act.cur and P['start'] != p and not clip.frames:
-        return rdl(path, cap, prog, None, False, ev)
+        return rdl(path, cap, top, None, False, ev)
     S = RET.get('S')
     if S is not None and S.get('tr') is not None:
         clip.tr, clip.tabs = S['tr'], S['t']
@@ -2083,6 +2120,7 @@ class Player:
         s.clip = clip
         s.S = clip.scene
         s.nodes = {}
+        s.tagsc = {}
         s.pend = {}
         s.types = {}
         s.skip = set()
@@ -2467,6 +2505,12 @@ class Player:
         if not s.ffwd:
             s.make(i)
 
+    def tags(s):
+        for i, v in s.tagsc.items():
+            n = s.nodes.get(i)
+            if n is not None and n.exists():
+                s.setat(n, 'image', 'scale', v if St.ov else (0.0, 0.0))
+
     def make(s, i):
         if i in s.nodes:
             return s.nodes[i]
@@ -2480,6 +2524,11 @@ class Player:
             v = s.conv(shape, ref, val, ui, name == 'text')
             if v is not SKIP:
                 attrs[k] = s.retime(name, k, v)
+        s.tagsc.pop(i, None)
+        if 6000 <= i < 10000 and name == 'image' and 'scale' in attrs:
+            s.tagsc[i] = attrs['scale']
+            if not St.ov:
+                attrs['scale'] = (0.0, 0.0)
         if ui:
             n = Ovl(name, attrs)
             s.nodes[i] = n
@@ -4488,6 +4537,8 @@ class St:
     paused = False
     cc = True
     ccb = None
+    ov = True
+    ovb = None
     inv = True
     mlb = None
     mli = []
@@ -4626,7 +4677,8 @@ TOPY = SY + VH - 6 - 28
 XBX = VX + VW - 6 - 28
 CCX = XBX - 4 - 28
 LKW = 28
-LKX = CCX - 4 - LKW
+OVX = CCX - 4 - 28
+LKX = OVX - 4 - LKW
 
 SUBS = 0.75
 SUBX = VX + VW / 2
@@ -4704,6 +4756,7 @@ def topbar():
     old = St.tops
     St.tops = []
     St.ccb = None
+    St.ovb = None
     St.mlb = None
     St.mli = []
     for w in old:
@@ -4718,6 +4771,10 @@ def topbar():
     St.ccb = d.fbtn(texture=gettexture('white'), color=CCON if St.cc else CCOFF, textcolor=tc,
                     enable_sound=False, size=(28, 28), position=(CCX, TOPY), label='CC',
                     text_scale=0.7, on_activate_call=ccflip, opacity=BOP)
+    St.ovb = d.fbtn(texture=gettexture('white'), color=CCON if St.ov else CCOFF,
+                    textcolor=(1, 1, 1, 1.0 if St.ov else 0.6), enable_sound=False,
+                    size=(28, 28), position=(OVX, TOPY), label='HUD', text_scale=0.55,
+                    on_activate_call=ovflip, opacity=BOP)
     St.mlb = d.fbtn(texture=gettexture('white'), color=CCON if St.inv else CCOFF, textcolor=(1, 1, 1, 1),
                     enable_sound=False, size=(LKW, 28), position=(LKX, TOPY), label='',
                     on_activate_call=camflip, opacity=BOP)
@@ -4726,7 +4783,32 @@ def topbar():
                 enable_sound=False, size=(28, 28), position=(XBX, TOPY),
                 label=SpecialChar.CLOSE.value, text_scale=0.8, on_activate_call=stopclip,
                 opacity=BOP)
-    St.tops = [St.mlb, *St.mli, St.ccb, xb]
+    St.tops = [St.mlb, *St.mli, St.ovb, St.ccb, xb]
+
+
+def ovload():
+    try:
+        return bool(app.config.get('Flashback Overlays', True))
+    except Exception:
+        return True
+
+
+def ovflip():
+    St.ov = not St.ov
+    try:
+        app.config['Flashback Overlays'] = St.ov
+        app.config.commit()
+    except Exception:
+        pass
+    b = St.ovb
+    if b is not None and b.exists():
+        tc = (1, 1, 1, 1.0 if St.ov else 0.6)
+        buttonwidget(edit=b, color=CCON if St.ov else CCOFF, textcolor=tc)
+        if St.dlg is not None:
+            St.dlg.rebase(b, tc)
+    if St.player is not None:
+        St.player.tags()
+    notice('Overlays shown.' if St.ov else 'Overlays hidden.', 1.5)
 
 
 def ccload():
@@ -4762,18 +4844,8 @@ def camload():
 
 
 def lookicon(d, cx, cy, o):
-    tex = gettexture('white')
-    parts = [
-        d.fimg(texture=gettexture('circleOutline'), position=(cx - 9, cy - 9),
-               size=(18, 18), color=(1, 1, 1), opacity=o),
-        d.fimg(texture=gettexture('circle'), position=(cx - 3, cy - 3),
-               size=(6, 6), color=(1, 1, 1), opacity=o),
-    ]
-    for x, y, w, h in ((cx - 1, cy + 8, 2, 5), (cx - 1, cy - 13, 2, 5),
-                       (cx - 13, cy - 1, 5, 2), (cx + 8, cy - 1, 5, 2)):
-        parts.append(d.fimg(texture=tex, position=(x, y), size=(w, h),
-                            color=(1, 1, 1), opacity=o))
-    return parts
+    return [d.fimg(texture=gettexture('circleOutline'), position=(cx - 9, cy - 9),
+                   size=(18, 18), color=(1, 1, 1), opacity=o)]
 
 
 def camflip():
@@ -5435,6 +5507,7 @@ def opn(*_):
         St.ccb = None
         St.paused = False
         St.cc = ccload()
+        St.ov = ovload()
         St.inv = camload()
         St.seekj = 0
         St.over = False
