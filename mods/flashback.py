@@ -1180,10 +1180,7 @@ def scan(d, S, prog=None, ev=None):
     S.update(pos=prev, fg=fg, lad=lad, t=t, fp=fprint(d, prev))
     if cut:
         return None
-    if lad is not None and not lad[5] and lad[3] is None:
-        f = lad
-    else:
-        f = fg if fg is not None else lad
+    f = fg if fg is not None else lad
     out = []
     for e in lives:
         sid, off, t0, t1, nth, was = e
