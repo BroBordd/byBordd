@@ -129,7 +129,7 @@ class Player:
     BAR_X = 30
     BAR_Y = 85
     HIDE_AFTER = 3.5
-    FADE = 0.3
+    FADE = 0.15
     COL0 = (0.5, 0, 0)
     COL1 = (1, 0, 0)
     COL2 = (0.5, 0.5, 0)
@@ -556,7 +556,6 @@ class Player:
         )
         widgets(self.speed_text)
 
-        self.image_button((width - 80, row), self.COL14, 'replayIcon', (1.5, 1.5, 1.5), 2, 47, self.restart)
 
         self.toggle_pause(dry=True)
         self.update_progress_ui()
@@ -818,10 +817,6 @@ class Player:
             _ba.set_camera_position(*self.camera_pos)
         self.exit_cinema()
 
-    def restart(self):
-        self.loop()
-        self.fix_pause()
-
     def destroy_ui(self):
         self.fade_timer = None
         self.ui_visible = False
@@ -949,19 +944,7 @@ class Player:
         self.scrub_press(x, y)
 
     def tap(self, x):
-        now = time()
-        side = 0 if x < 1 / 3 else 2 if x > 2 / 3 else 1
-        last = self.last_tap
-        self.tap_timer = None
-        if last is not None and last[0] == side and now - last[1] < 0.15:
-            self.last_tap = None
-            if side == 1:
-                self.toggle_pause()
-            else:
-                self.seek(1 if side == 2 else -1)
-            return
-        self.last_tap = (side, now)
-        self.tap_timer = bui.AppTimer(0.15, self.single_tap)
+        self.single_tap()
 
     def single_tap(self):
         self.tap_timer = None
