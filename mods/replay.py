@@ -143,7 +143,7 @@ class Player:
     COL11 = (1, 0.5, 0)
     COL12 = (0.5, 0.25, 0.5)
     COL13 = (1, 0.5, 1)
-    COL14 = (0.5, 0.5, 0.5)
+    COL14 = (0.32, 0.32, 0.32)
     COL15 = (1, 1, 1)
     COL16 = (0.1, 0.2, 0.4)
     COL17 = (1, 1.7, 2)
@@ -452,7 +452,7 @@ class Player:
             maxwidth=width - 190
         ))
 
-        self.image_button((width - 65, height - 60), self.COL0, 'crossOut', (10, 10, 10), 5, 40, self.exit)
+        self.image_button((width - 65, height - 60), self.COL14, 'crossOut', (1.5, 1.5, 1.5), 5, 40, self.exit)
         self.image_button((width - 125, height - 60), self.COL14, 'achievementOutline', (1.5, 1.5, 1.5), 3, 45, self.toggle_camera)
 
         self.main_bar = bui.imagewidget(
@@ -480,7 +480,7 @@ class Player:
             size=(0, 6),
             position=(self.BAR_X, self.BAR_Y),
             opacity=0.9,
-            color=self.COL1
+            color=self.COL15
         )
         widgets(self.played_bar)
         self.nub_pos = (self.BAR_X - 25, self.BAR_Y - 22)
@@ -490,15 +490,15 @@ class Player:
             size=(50, 50),
             position=self.nub_pos,
             opacity=0.4,
-            color=self.COL9
+            color=self.COL15
         )
         widgets(self.nub)
 
         pos = (20, row)
-        widgets(self.create_button(p=parent, pos=pos, size=(50, 50), color=self.COL6, oac=self.toggle_pause))
+        widgets(self.create_button(p=parent, pos=pos, size=(50, 50), color=self.COL14, oac=self.toggle_pause))
         self.pause_text = bui.textwidget(
             parent=parent,
-            color=self.COL7,
+            color=self.COL15,
             position=(pos[0] + 12, pos[1] + 11),
             scale=1.5,
             shadow=0.3
@@ -507,7 +507,7 @@ class Player:
 
         for i, (arrow, direction) in enumerate([('LEFT_ARROW', -1), ('RIGHT_ARROW', 1)]):
             self.glyph_button(
-                (80 + 60 * i, row), self.COL4, self.COL5,
+                (80 + 60 * i, row), self.COL14, self.COL15,
                 getattr(bui.SpecialChar, arrow).value,
                 CallPartial(self.seek, direction), (-1, 12), 1.7, 0.2, repeat=True
             )
@@ -524,7 +524,7 @@ class Player:
 
         for x, arrow, direction in [(width - 250, 'REWIND_BUTTON', -1), (width - 130, 'FAST_FORWARD_BUTTON', 1)]:
             self.glyph_button(
-                (x, row), self.COL2, self.COL3,
+                (x, row), self.COL14, self.COL15,
                 getattr(bui.SpecialChar, arrow).value,
                 CallPartial(self.change_speed, direction), (-2, 13), 1.8, 0.3, repeat=True
             )
@@ -533,13 +533,13 @@ class Player:
             position=(width - 190, row + 13),
             h_align='center',
             v_align='center',
-            color=self.COL3,
+            color=self.COL15,
             text=f'{self.speed:g}x',
             maxwidth=60
         )
         widgets(self.speed_text)
 
-        self.image_button((width - 70, row), self.COL12, 'replayIcon', (1.95, 0.97, 1.95), 2, 47, self.restart)
+        self.image_button((width - 70, row), self.COL14, 'replayIcon', (1.5, 1.5, 1.5), 2, 47, self.restart)
 
         self.toggle_pause(dry=True)
         self.update_progress_ui()
@@ -999,9 +999,9 @@ class Player:
         if getattr(self, 'exit_timer', 0) and getattr(self, 'exit_ready', 0):
             self.exit_ready = self.exit_timer = False
         self.info_timer = None
-        bui.imagewidget(self.info_bg, color=color1)
-        bui.textwidget(self.info_title, text=title, color=color2)
-        bui.textwidget(self.info_text, text=text, color=color2)
+        bui.imagewidget(self.info_bg, color=(0.15, 0.15, 0.15))
+        bui.textwidget(self.info_title, text=title, color=self.COL15)
+        bui.textwidget(self.info_text, text=text, color=self.COL15)
         self.fade_info()
         self.info_timer = bui.AppTimer(1.5, self.hide_message)
 
