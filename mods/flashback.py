@@ -1143,24 +1143,25 @@ def scan(d, S, prog=None, ev=None):
             continue
         for c in cmds(raw):
             o = c[0]
-            if o not in (0, 2, 3, 6, 65, 67):
+            if o not in (0, 1, 2, 3, 6, 65, 67):
                 continue
             try:
                 r = Cur(c, 1)
                 if o == 0:
                     t += r.i()
-                elif o == 65:
-                    r.i()
-                    t += r.i()
-                elif o == 67:
-                    pre = r.i()
-                    r.i()
-                    t += pre + r.i()
+                elif o in (1, 65, 67):
+                    pre = r.i() if o == 67 else 0
+                    t += pre
+                    e = live.get(r.i())
+                    if e is not None and not e[6]:
+                        e[2], e[6] = t, True
+                    if o != 1:
+                        t += r.i()
                 else:
                     sid = r.i()
                     if o == 2:
                         count[sid] += 1
-                        lad = [sid, st, t, None, count[sid], False]
+                        lad = [sid, st, t, None, count[sid], False, False]
                         live[sid] = lad
                         lives.append(lad)
                     elif o == 3:
@@ -1183,11 +1184,11 @@ def scan(d, S, prog=None, ev=None):
     f = fg if fg is not None else lad
     out = []
     for e in lives:
-        sid, off, t0, t1, nth, was = e
+        sid, off, t0, t1, nth, was, _ = e
         dur = (t1 if t1 is not None else t) - t0
         if e is f or (was and dur >= 1000):
             out.append(Act(sid, off, t0, dur, e is f, nth))
-    out.sort(key=lambda x: x.off)
+    out.sort(key=lambda x: (x.t0, x.off))
     return out
 
 
@@ -1380,6 +1381,8 @@ def newpart(act, p):
     return {'pos': start, 'start': start, 'cur': [], 't': 0, 'lad': None,
             'scene': None, 'frames': [], 'ts': [], 'seen': Counter(), 'bad': 0,
             'skip': act.sid if act is not None else None,
+            'sid': act.sid if act is not None else None,
+            'run': act is None,
             'stop': act.sid if act is not None and not act.cur else None,
             'ended': False, 'tag': Tagger()}
 
@@ -1394,6 +1397,7 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
     cur, t, lad, scene = P['cur'], P['t'], P['lad'], P['scene']
     skip, stop, bad = P['skip'], P['stop'], P['bad']
     seen, frames, ts, tag = P['seen'], P['frames'], P['ts'], P['tag']
+    sid, run = P['sid'], P['run']
     ended = cut = False
     for s in records(d, prev, mark):
         if ev is not None and ev.is_set():
@@ -1443,8 +1447,10 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
                     scene = a[0]
                 elif op == 2:
                     lad = a[0]
+                if not run and op in (1, 65) and a[0] == sid:
+                    run = True
                 cur.append((op, a))
-                if op in (0, 65):
+                if run and op in (0, 65):
                     frames.append((t, cur))
                     ts.append(t)
                     cur = []
@@ -1453,7 +1459,7 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
             break
         if skip is None:
             inj(cur, af)
-    P.update(pos=prev, cur=cur, t=t, lad=lad, scene=scene, skip=skip,
+    P.update(pos=prev, cur=cur, t=t, lad=lad, scene=scene, skip=skip, run=run,
              bad=bad, ended=ended, fp=fprint(d, prev))
     return not cut
 
