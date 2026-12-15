@@ -510,7 +510,7 @@ class Player:
         [widgets(w) for w in self.shades]
         widgets(bui.textwidget(
             parent=parent,
-            position=(self.BAR_X, height - 60),
+            position=(self.BAR_X + (1.1 - 1) / 2 * (width - 190), height - 60),
             size=(width - 190, 50),
             h_align='left',
             v_align='center',
