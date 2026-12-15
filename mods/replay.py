@@ -28,7 +28,7 @@ from bauiv1 import CallPartial
 import bascenev1 as bs
 import _babase as _ba
 import os
-from math import asin, atan2, cos, radians, sin, sqrt, tan
+from math import asin, atan2, cos, log, radians, sin, sqrt, tan
 from time import strftime, gmtime, time
 from textwrap import wrap
 from threading import Thread
@@ -184,6 +184,10 @@ class Player:
         self.cam_timer = None
         self.tap_show = False
         self.cam_icons = []
+        self.cam_widgets = []
+        self.focus_widgets = []
+        self.focus_active = False
+        self.focus_frac = 0.5
         self.ring_ok = False
         self.press = self.last_tap = self.tap_timer = self.idle_timer = None
         self.last_poke = time()
@@ -488,20 +492,8 @@ class Player:
             label=bui.SpecialChar.CLOSE.value,
             oac=self.exit
         ))
-        cx, cy = width - 140, height - 60
-        self.cam_btn = self.create_button(
-            p=parent, pos=(cx, cy), size=(50, 50), color=self.COL14,
-            opacity=1 if self.cam_on else 0.5, oac=self.toggle_cam
-        )
-        widgets(self.cam_btn)
-        bo, to = self.cam_icon_ops()
-        tex = bui.gettexture('circle')
-        self.cam_icons = []
-        for d, col, o in ((34, self.PAD_GREY, bo), (17, (0, 0, 0), to)):
-            w = bui.imagewidget(parent=parent, texture=tex, color=col, opacity=o,
-                                position=(cx + 25 - d / 2, cy + 25 - d / 2), size=(d, d))
-            self.cam_icons.append(w)
-            widgets(w)
+        if not self.cam_on:
+            [widgets(w) for w in self.cam_button()]
 
         self.main_bar = bui.imagewidget(
             parent=parent,
@@ -974,17 +966,100 @@ class Player:
     def cam_icon_ops(self):
         return (0.9, 0.8) if self.cam_on else (0.45, 0.4)
 
+    CAM_Y = 132
+    FOCUS_W = 130
+
+    def cam_button(self):
+        width = self.screen_size[0]
+        cx, cy = width - 80, self.CAM_Y
+        self.cam_btn = self.create_button(
+            p=self.parent, pos=(cx, cy), size=(50, 50), color=self.COL14,
+            opacity=1 if self.cam_on else 0.5, oac=self.toggle_cam
+        )
+        bo, to = self.cam_icon_ops()
+        tex = bui.gettexture('circle')
+        self.cam_icons = []
+        for d, col, o in ((34, self.PAD_GREY, bo), (17, (0, 0, 0), to)):
+            self.cam_icons.append(bui.imagewidget(
+                parent=self.parent, texture=tex, color=col, opacity=o,
+                position=(cx + 25 - d / 2, cy + 25 - d / 2), size=(d, d)))
+        self.cam_widgets = [self.cam_btn, *self.cam_icons]
+        return self.cam_widgets
+
+    def focus_x0(self):
+        return self.screen_size[0] - 80 - 10 - self.FOCUS_W
+
+    def focus_panel(self):
+        x0, cy = self.focus_x0(), self.CAM_Y
+        white = bui.gettexture('white')
+        if self.cam_man:
+            d = sqrt(sum((self.gt[i] - self.gp[i]) ** 2 for i in range(3)))
+        else:
+            p, t = _ba.get_camera_position(), _ba.get_camera_target()
+            d = sqrt(sum((t[i] - p[i]) ** 2 for i in range(3)))
+        self.focus_frac = min(max(log(max(d, 2.0) / 2.0) / log(40.0), 0.0), 1.0)
+        bg = bui.imagewidget(parent=self.parent, texture=white, color=self.COL14,
+                             opacity=0.6, position=(x0, cy), size=(self.FOCUS_W, 50))
+        track = bui.imagewidget(parent=self.parent, texture=white, color=self.COL15,
+                                opacity=0.4, position=(x0 + 10, cy + 20), size=(self.FOCUS_W - 20, 3))
+        label = bui.textwidget(parent=self.parent, position=(x0 + self.FOCUS_W / 2, cy + 36),
+                               h_align='center', v_align='center', scale=0.55,
+                               color=self.COL15, text='Focus', maxwidth=self.FOCUS_W)
+        self.focus_knob = bui.imagewidget(parent=self.parent, texture=bui.gettexture('circle'),
+                                          color=self.COL15, opacity=0.9,
+                                          position=(0, cy + 11), size=(20, 20))
+        self.focus_widgets = [bg, track, label, self.focus_knob]
+        self.focus_draw()
+
+    def focus_draw(self):
+        if self.focus_knob.exists():
+            bui.imagewidget(self.focus_knob, position=(
+                self.focus_x0() + 10 + self.focus_frac * (self.FOCUS_W - 20) - 10, self.CAM_Y + 11))
+
+    def focus_hit(self, x, y):
+        width, height = self.screen_size
+        px, py = x * width, y * height
+        x0 = self.focus_x0()
+        return x0 <= px <= x0 + self.FOCUS_W and self.CAM_Y <= py <= self.CAM_Y + 50
+
+    def focus_set(self, x):
+        px = x * self.screen_size[0]
+        self.focus_frac = min(max((px - self.focus_x0() - 10) / (self.FOCUS_W - 20), 0.0), 1.0)
+        dist = 2.0 * 40.0 ** self.focus_frac
+        f = self._n([self.gt[i] - self.gp[i] for i in range(3)])
+        self.gt = [self.gp[i] + f[i] * dist for i in range(3)]
+        self.focus_draw()
+
+    def cam_reset(self):
+        self.cam_man = False
+        self.cam_timer = None
+        self.camera_look = None
+        self.cam_pr = None
+        self.focus_active = False
+        _ba.set_camera_manual(False)
+
     def toggle_cam(self):
         self.cam_on = not self.cam_on
-        bui.buttonwidget(self.cam_btn, opacity=1 if self.cam_on else 0.5)
-        for w, o in zip(self.cam_icons, self.cam_icon_ops()):
-            bui.imagewidget(w, opacity=o)
+        old = {id(w) for w in self.cam_widgets}
+        self.ui_widgets[:] = [w for w in self.ui_widgets if id(w) not in old]
+        for w in self.cam_widgets:
+            if w.exists():
+                w.delete()
+        self.cam_widgets = []
         if self.cam_on:
+            self.cam_button()
+            self.focus_panel()
             self.pad_make()
         else:
+            for w in self.focus_widgets:
+                if w.exists():
+                    w.delete()
+            self.focus_widgets = []
             self.pad_kill()
             self.ring_kill()
-            self.cam_pr = None
+            self.cam_reset()
+            if self.ui_visible:
+                self.ui_widgets.extend(self.cam_button())
 
     def ring_allowed(self, x, y):
         if not self.cam_on:
@@ -1113,6 +1188,11 @@ class Player:
 
     def touch_down(self, x, y):
         self.poke()
+        if self.cam_on and self.focus_hit(x, y):
+            self.focus_active = True
+            self.cam_start()
+            self.focus_set(x)
+            return
         cam = self.ring_allowed(x, y)
         self.tap_show = not self.ui_visible
         if cam:
@@ -1150,6 +1230,9 @@ class Player:
 
     def touch_move(self, x, y):
         self.poke()
+        if self.focus_active:
+            self.focus_set(x)
+            return
         if self.pad_active:
             self.pad_set(x, y)
             return
@@ -1165,6 +1248,10 @@ class Player:
     def touch_up(self):
         self.ring_kill()
         self.cam_pr = None
+        if self.focus_active:
+            self.focus_active = False
+            self.poke()
+            return
         if self.pad_active:
             self.pad_end()
             self.press = None
