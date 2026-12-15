@@ -130,6 +130,8 @@ class Player:
     BAR_Y = 85
     HIDE_AFTER = 3.5
     FADE = 0.15
+    CAM_ON = (0.3, 0.55, 0.9)
+    BOTTOM_BAR = 127
     COL0 = (0.5, 0, 0)
     COL1 = (1, 0, 0)
     COL2 = (0.5, 0.5, 0)
@@ -172,6 +174,8 @@ class Player:
         self.seek_vid = None
         self.ui_visible = self.in_cinema = self.moved = False
         self.fade_timer = None
+        self.cam_on = False
+        self.ring_ok = False
         self.press = self.last_tap = self.tap_timer = self.idle_timer = None
         self.last_poke = time()
         self.cur_label = format_time(0)
@@ -369,6 +373,8 @@ class Player:
         self.fade_base = {id(self.main_bar): 0.2 if self.scanning else 0.6,
                           id(self.loading_bar): 0.5 if self.scanning else 0,
                           id(self.played_bar): 0.9, id(self.nub): 0.4}
+        for bar in self.pause_bars:
+            self.fade_base[id(bar)] = 0 if self.paused else 1
         self.fade_t0 = time()
         self.fade_timer = bui.AppTimer(0.02, self.fade_step, repeat=True)
 
@@ -422,9 +428,10 @@ class Player:
         ))
 
     def image_button(self, pos, color, texture, tint, inset, size, oac):
-        self.ui_widgets.append(self.create_button(
+        btn = self.create_button(
             p=self.parent, pos=pos, size=(50, 50), color=color, oac=oac
-        ))
+        )
+        self.ui_widgets.append(btn)
         self.ui_widgets.append(bui.imagewidget(
             parent=self.parent,
             texture=bui.gettexture(texture),
@@ -432,6 +439,7 @@ class Player:
             position=(pos[0] + inset, pos[1] + inset),
             size=(size, size)
         ))
+        return btn
 
     def create_ui(self):
         self.ui_visible = True
@@ -468,7 +476,7 @@ class Player:
             label=bui.SpecialChar.CLOSE.value,
             oac=self.exit
         ))
-        self.image_button((width - 140, height - 60), self.COL14, 'circleOutline', (1.5, 1.5, 1.5), 6, 38, lambda: None)
+        self.cam_btn = self.image_button((width - 140, height - 60), self.CAM_ON if self.cam_on else self.COL14, 'circleOutline', (1.5, 1.5, 1.5), 6, 38, self.toggle_cam)
 
         self.main_bar = bui.imagewidget(
             parent=parent,
@@ -934,11 +942,24 @@ class Player:
         if ring is not None and ring.exists():
             ring.delete()
 
+    def toggle_cam(self):
+        self.cam_on = not self.cam_on
+        bui.buttonwidget(self.cam_btn, color=self.CAM_ON if self.cam_on else self.COL14)
+        if not self.cam_on:
+            self.ring_kill()
+
+    def ring_allowed(self, x, y):
+        if not self.cam_on:
+            return False
+        return not (self.ui_visible and y * self.screen_size[1] < self.BOTTOM_BAR)
+
     def touch_down(self, x, y):
         if self.fade_timer is not None:
             self.cancel_fade()
         self.poke()
-        self.ring_move(x, y)
+        self.ring_ok = self.ring_allowed(x, y)
+        if self.ring_ok:
+            self.ring_move(x, y)
         self.press = (x, y, time())
         self.moved = False
         self.scrub_press(x, y)
@@ -957,7 +978,7 @@ class Player:
 
     def touch_move(self, x, y):
         self.poke()
-        if self.touch_ring is not None:
+        if self.ring_ok and self.cam_on:
             self.ring_move(x, y)
         self.scrub_drag(x, y)
         if self.press is not None:
