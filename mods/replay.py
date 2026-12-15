@@ -967,7 +967,6 @@ class Player:
         return (0.9, 0.8) if self.cam_on else (0.45, 0.4)
 
     CAM_Y = 132
-    FOCUS_W = 130
 
     def cam_button(self):
         width = self.screen_size[0]
@@ -986,11 +985,13 @@ class Player:
         self.cam_widgets = [self.cam_btn, *self.cam_icons]
         return self.cam_widgets
 
-    def focus_x0(self):
-        return self.screen_size[0] - 80 - 10 - self.FOCUS_W
+    def focus_geom(self):
+        width, height = self.screen_size
+        y0 = self.CAM_Y + 60
+        return width - 80, y0, min(130, height - 76 - y0)
 
     def focus_panel(self):
-        x0, cy = self.focus_x0(), self.CAM_Y
+        x0, y0, h = self.focus_geom()
         white = bui.gettexture('white')
         if self.cam_man:
             d = sqrt(sum((self.gt[i] - self.gp[i]) ** 2 for i in range(3)))
@@ -999,32 +1000,30 @@ class Player:
             d = sqrt(sum((t[i] - p[i]) ** 2 for i in range(3)))
         self.focus_frac = min(max(log(max(d, 2.0) / 2.0) / log(40.0), 0.0), 1.0)
         bg = bui.imagewidget(parent=self.parent, texture=white, color=self.COL14,
-                             opacity=0.6, position=(x0, cy), size=(self.FOCUS_W, 50))
+                             opacity=0.6, position=(x0, y0), size=(50, h))
         track = bui.imagewidget(parent=self.parent, texture=white, color=self.COL15,
-                                opacity=0.4, position=(x0 + 10, cy + 20), size=(self.FOCUS_W - 20, 3))
-        label = bui.textwidget(parent=self.parent, position=(x0 + self.FOCUS_W / 2, cy + 36),
-                               h_align='center', v_align='center', scale=0.55,
-                               color=self.COL15, text='Focus', maxwidth=self.FOCUS_W)
+                                opacity=0.4, position=(x0 + 23.5, y0 + 12), size=(3, h - 24))
         self.focus_knob = bui.imagewidget(parent=self.parent, texture=bui.gettexture('circle'),
                                           color=self.COL15, opacity=0.9,
-                                          position=(0, cy + 11), size=(20, 20))
-        self.focus_widgets = [bg, track, label, self.focus_knob]
+                                          position=(x0 + 15, 0), size=(20, 20))
+        self.focus_widgets = [bg, track, self.focus_knob]
         self.focus_draw()
 
     def focus_draw(self):
         if self.focus_knob.exists():
+            x0, y0, h = self.focus_geom()
             bui.imagewidget(self.focus_knob, position=(
-                self.focus_x0() + 10 + self.focus_frac * (self.FOCUS_W - 20) - 10, self.CAM_Y + 11))
+                x0 + 15, y0 + 12 + self.focus_frac * (h - 24) - 10))
 
     def focus_hit(self, x, y):
         width, height = self.screen_size
+        x0, y0, h = self.focus_geom()
         px, py = x * width, y * height
-        x0 = self.focus_x0()
-        return x0 <= px <= x0 + self.FOCUS_W and self.CAM_Y <= py <= self.CAM_Y + 50
+        return x0 <= px <= x0 + 50 and y0 <= py <= y0 + h
 
-    def focus_set(self, x):
-        px = x * self.screen_size[0]
-        self.focus_frac = min(max((px - self.focus_x0() - 10) / (self.FOCUS_W - 20), 0.0), 1.0)
+    def focus_set(self, y):
+        x0, y0, h = self.focus_geom()
+        self.focus_frac = min(max((y * self.screen_size[1] - y0 - 12) / (h - 24), 0.0), 1.0)
         dist = 2.0 * 40.0 ** self.focus_frac
         f = self._n([self.gt[i] - self.gp[i] for i in range(3)])
         self.gt = [self.gp[i] + f[i] * dist for i in range(3)]
@@ -1191,7 +1190,7 @@ class Player:
         if self.cam_on and self.focus_hit(x, y):
             self.focus_active = True
             self.cam_start()
-            self.focus_set(x)
+            self.focus_set(y)
             return
         cam = self.ring_allowed(x, y)
         self.tap_show = not self.ui_visible
@@ -1231,7 +1230,7 @@ class Player:
     def touch_move(self, x, y):
         self.poke()
         if self.focus_active:
-            self.focus_set(x)
+            self.focus_set(y)
             return
         if self.pad_active:
             self.pad_set(x, y)
