@@ -1045,7 +1045,7 @@ class Player:
         lo, hi = self.focus_span()
         track = bui.imagewidget(parent=self.parent, texture=white, color=self.COL15,
                                 opacity=0.4, position=(x0 + 23.5, lo), size=(3, hi - lo))
-        label = bui.textwidget(parent=self.parent, position=(x0 + 25, y0 + 10),
+        label = bui.textwidget(parent=self.parent, position=(x0, y0), size=(50, 20),
                                h_align='center', v_align='center', scale=0.5,
                                color=self.COL15, text='Focus', maxwidth=46)
         self.focus_knob = bui.imagewidget(parent=self.parent, texture=bui.gettexture('circle'),
