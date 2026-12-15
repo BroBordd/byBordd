@@ -132,7 +132,7 @@ TIMED = {
 
 
 SLID = tuple(n for t, n in TIMED if t == 'spaz')
-SKT = {'null', 'sessionglobals', 'localdisplay', 'depictiondisplay', 'player'}
+SKT = {'null', 'sessionglobals', 'localdisplay', 'player'}
 SKIP = object()
 
 
@@ -1080,13 +1080,16 @@ class Clip:
         s.size = 0
         s.acts = []
         s.act = None
+        s.ss = None
 
 
 class Act:
-    __slots__ = ('sid', 'off', 't0', 'dur', 'cur', 'nth')
+    __slots__ = ('sid', 'off', 't0', 'dur', 'cur', 'nth', 'ss', 'pre')
 
-    def __init__(s, sid, off, t0, dur, cur, nth):
+    def __init__(s, sid, off, t0, dur, cur, nth, ss=None, pre=()):
         s.nth = nth
+        s.ss = ss
+        s.pre = pre
         s.sid = sid
         s.off = off
         s.t0 = t0
@@ -1112,7 +1115,8 @@ def okst(S, d):
 def newscan(p):
     return {'pos': p, 'live': {}, 'count': Counter(), 'lives': [],
             'fg': None, 'lad': None, 't': 0, 'dead': False,
-            'co': array('q'), 'ct': array('q'), 'tr': None}
+            'co': array('q'), 'ct': array('q'), 'tr': None,
+            'ss': None, 'sres': {}}
 
 
 def scan(d, S, prog=None, ev=None):
@@ -1143,11 +1147,16 @@ def scan(d, S, prog=None, ev=None):
             continue
         for c in cmds(raw):
             o = c[0]
-            if o not in (0, 1, 2, 3, 6, 65, 67):
+            if o not in (0, 1, 2, 3, 6, 65, 67) and o not in RADD and o not in RREM:
                 continue
             try:
                 r = Cur(c, 1)
-                if o == 0:
+                if o in RADD:
+                    if r.i() == S['ss']:
+                        S['sres'][(RADD[o], r.i())] = bytes(c)
+                elif o in RREM:
+                    S['sres'].pop((RREM[o], r.i()), None)
+                elif o == 0:
                     t += r.i()
                 elif o in (1, 65, 67):
                     pre = r.i() if o == 67 else 0
@@ -1161,7 +1170,10 @@ def scan(d, S, prog=None, ev=None):
                     sid = r.i()
                     if o == 2:
                         count[sid] += 1
-                        lad = [sid, st, t, None, count[sid], False, False]
+                        if S['ss'] is None:
+                            S['ss'] = sid
+                        lad = [sid, st, t, None, count[sid], False, False,
+                               tuple(S['sres'].values())]
                         live[sid] = lad
                         lives.append(lad)
                     elif o == 3:
@@ -1184,10 +1196,10 @@ def scan(d, S, prog=None, ev=None):
     f = fg if fg is not None else lad
     out = []
     for e in lives:
-        sid, off, t0, t1, nth, was, _ = e
+        sid, off, t0, t1, nth, was, _, pre = e
         dur = (t1 if t1 is not None else t) - t0
         if e is f or (was and dur >= 1000):
-            out.append(Act(sid, off, t0, dur, e is f, nth))
+            out.append(Act(sid, off, t0, dur, e is f, nth, S['ss'], pre))
     out.sort(key=lambda x: (x.t0, x.off))
     return out
 
@@ -1378,7 +1390,11 @@ def inj(cur, cs):
 
 def newpart(act, p):
     start = act.off if act is not None else p
-    return {'pos': start, 'start': start, 'cur': [], 't': 0, 'lad': None,
+    cur = []
+    if act is not None:
+        inj(cur, act.pre)
+    return {'pos': start, 'start': start, 'cur': cur,
+            'ss': act.ss if act is not None else None, 't': 0, 'lad': None,
             'scene': None, 'frames': [], 'ts': [], 'seen': Counter(), 'bad': 0,
             'skip': act.sid if act is not None else None,
             'sid': act.sid if act is not None else None,
@@ -1443,6 +1459,8 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
                     continue
                 if a is None:
                     continue
+                if op == 2 and P['ss'] is None:
+                    P['ss'] = a[0]
                 if op == 6:
                     scene = a[0]
                 elif op == 2:
@@ -1470,6 +1488,7 @@ def build(P, d, hdr, acts, act, cap):
     clip.size = len(d)
     clip.acts = acts or []
     clip.act = act
+    clip.ss = P['ss']
     clip.frames = list(P['frames'])
     clip.ts = list(P['ts'])
     if P['cur']:
@@ -1989,6 +2008,12 @@ IMG0 = {
     'mesh_opaque': None, 'mesh_transparent': None,
     'has_alpha_channel': True, 'flash': False,
 }
+DEP0 = {
+    'depiction': None, 'position': (0.0, 0.0), 'scale': (100.0, 100.0),
+    'opacity': 1.0, 'attach': 'center', 'h_align': 'center',
+    'v_align': 'center', 'suffix': '', 'color_override': None,
+    'use_color_override': False, 'color_multiply': None,
+}
 IMGATT = {
     'center': ('c', 'c'), 'topLeft': ('l', 't'), 'topCenter': ('c', 't'),
     'topRight': ('r', 't'), 'centerRight': ('r', 'c'),
@@ -2036,7 +2061,7 @@ class Ovl:
     def __init__(s, kind, attrs):
         d = s.__dict__
         d['_k'] = kind
-        d['_a'] = dict(TXT0 if kind == 'text' else IMG0)
+        d['_a'] = dict({'text': TXT0, 'image': IMG0}.get(kind, DEP0))
         d['_a'].update(attrs)
         d['_w'] = None
         d['_l'] = []
@@ -2092,7 +2117,12 @@ class Ovl:
         if s._gone:
             return
         text = s._k == 'text'
-        kw, hid = s.textkw() if text else s.imgkw(pl)
+        if text:
+            kw, hid = s.textkw()
+        elif s._k == 'image':
+            kw, hid = s.imgkw(pl)
+        else:
+            kw, hid = s.depkw()
         fn = textwidget if text else imagewidget
         w = s._w
         if w is None or not w.exists():
@@ -2146,6 +2176,40 @@ class Ovl:
             big=big, rotate=_fl(a['rotate']),
             literal=not isinstance(txt, LS),
         )
+        return kw, hid
+
+    def depkw(s):
+        a = s._a
+        w, h = _tup(a['scale'], 2, 100.0)
+        x, y = _tup(a['position'], 2, 0.0)
+        hh, vv = IMGATT.get(a['attach'], ('c', 'c'))
+        x += SW if hh == 'r' else SW / 2 if hh == 'c' else 0.0
+        y += SH if vv == 't' else SH / 2 if vv == 'c' else 0.0
+        w, h = abs(w), abs(h)
+        op = _fl(a['opacity'], 1.0)
+        hid = (
+            not a['depiction']
+            or op <= 0.004
+            or w <= 0.0
+            or h <= 0.0
+            or not (0.0 <= x <= SW and 0.0 <= y <= SH)
+        )
+        k = VW / SW
+        ky = VH / SH
+        kw = dict(
+            position=(VX + (x - w / 2) * k, SY + (y - h / 2) * ky),
+            size=(max(0.5, w * k), max(0.5, h * ky)),
+            opacity=0.0 if hid else op,
+        )
+        if a['depiction']:
+            kw['depiction'] = a['depiction']
+            kw['depiction_h_align'] = a['h_align']
+            kw['depiction_v_align'] = a['v_align']
+            kw['depiction_suffix'] = str(a['suffix'] or '')
+            kw['depiction_use_color_override'] = bool(a['use_color_override'])
+            for key in ('color_override', 'color_multiply'):
+                if a[key] is not None:
+                    kw['depiction_' + key] = _tup(a[key], 3, 1.0)
         return kw, hid
 
     def imgkw(s, pl):
@@ -2209,6 +2273,8 @@ class Player:
         s.v = viewer
         s.clip = clip
         s.S = clip.scene
+        s.SS = clip.ss
+        s.deps = {}
         s.nodes = {}
         s.tagsc = {}
         s.pend = {}
@@ -2277,6 +2343,7 @@ class Player:
             58: s.hidx('snd'), 59: s.hidx('cm'),
             55: s.h55, 61: s.h61, 62: s.h62, 66: s.h66,
             10: s.h10, 20: s.h20, 49: s.h49,
+            69: s.h69, 70: s.h70,
         }
         s.placed = set()
         s.resyncs = 0
@@ -2472,9 +2539,14 @@ class Player:
             with s.v.context:
                 for n in ovs:
                     n.pull()
+        fresh = False
         for n in ovs:
             try:
+                if fresh:
+                    n.drop()
+                new = n._w is None
                 n.paint(s, root)
+                fresh = fresh or (new and n._w is not None)
             except Exception as e:
                 s.err('overlay', e)
 
@@ -2582,7 +2654,7 @@ class Player:
 
     def h4(s, sc, ty, i):
         if (
-            sc != s.S
+            sc not in (s.S, s.SS)
             or not 0 <= ty < len(NT)
             or NT[ty][0] in SKT
         ):
@@ -2608,7 +2680,10 @@ class Player:
         if at is None:
             return None
         name = NT[s.types[i]][0]
-        ui = name in ('image', 'text') and not at.get('in_world', (0, 0, 0))[2]
+        ui = name == 'depictiondisplay' or (
+            name in ('image', 'text')
+            and not at.get('in_world', (0, 0, 0))[2]
+        )
         attrs = {}
         for k, (shape, ref, val) in at.items():
             v = s.conv(shape, ref, val, ui, name == 'text')
@@ -2751,6 +2826,8 @@ class Player:
             return s.mats.get(i)
         if ref == 'spaz':
             return s.spaz.get(i)
+        if ref == 'dep':
+            return s.deps.get(i)
         if ref in s.assets:
             return s.assets[ref].get(i)
         return None
@@ -2779,9 +2856,13 @@ class Player:
 
     def h66(s, h, times, vals):
         sc, ty, cid, gn, ga, ci, co, tn, ta, off, loop, _ = h
-        if sc != s.S:
+        if sc not in (s.S, s.SS):
             s.skip.add(cid)
             return
+        if sc != s.S:
+            gn = next((i for i, v in s.types.items() if NT[v][0] == 'globals'), None)
+            if gn is None:
+                return
         g = s.getn(gn)
         t = s.getn(tn)
         if g is None or t is None:
@@ -2793,7 +2874,7 @@ class Player:
                 'animcurve',
                 attrs={
                     'times': list(times),
-                    'offset': off + s.shift,
+                    'offset': off + s.shift if sc == s.S else int(round(time() * 1000.0)),
                     'values': list(vals),
                     'loop': bool(loop),
                 },
@@ -2933,9 +3014,16 @@ class Player:
     def h62(s, i):
         s.spaz.pop(i, None)
 
+    def h69(s, sc, i, js):
+        if sc in (s.S, s.SS):
+            s.deps[i] = js
+
+    def h70(s, i):
+        s.deps.pop(i, None)
+
     def hnamed(s, kind):
         def f(sc, i, name):
-            if sc != s.S:
+            if sc not in (s.S, s.SS):
                 return
             if kind in s.aspec:
                 s.aspec[kind][i] = ('n', name)
@@ -2962,7 +3050,7 @@ class Player:
 
     def hidx(s, kind):
         def f(sc, i, pkg, idx):
-            if sc != s.S:
+            if sc not in (s.S, s.SS):
                 return
             try:
                 apv = int(s.pkgs[pkg])
