@@ -383,7 +383,7 @@ class Player:
             if w.get_widget_type() == 'text':
                 bui.textwidget(w, color=(1, 1, 1, f))
             elif w.get_widget_type() == 'button':
-                bui.buttonwidget(w, opacity=f)
+                bui.buttonwidget(w, opacity=f, textcolor=(*self.COL15, f))
             else:
                 b = self.fade_base.get(id(w), 0.5 if w in self.shades else 1)
                 bui.imagewidget(w, opacity=b * f)
@@ -540,14 +540,14 @@ class Player:
         )
         widgets(self.time_text)
 
-        for x, txt, direction in [(width - 260, '-', -1), (width - 140, '+', 1)]:
+        for x, txt, direction in [(width - 200, '-', -1), (width - 80, '+', 1)]:
             self.glyph_button(
                 (x, row), self.COL14, self.COL15,
                 txt, CallPartial(self.change_speed, direction), 1.5, repeat=True
             )
         self.speed_text = bui.textwidget(
             parent=parent,
-            position=(width - 200, row + 13),
+            position=(width - 140, row + 13),
             h_align='center',
             v_align='center',
             color=self.COL15,
