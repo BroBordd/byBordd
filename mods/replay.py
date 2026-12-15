@@ -510,7 +510,9 @@ class Player:
         [widgets(w) for w in self.shades]
         widgets(bui.textwidget(
             parent=parent,
-            position=(self.BAR_X, height - 47),
+            position=(self.BAR_X, height - 62),
+            size=(width - 190, 30),
+            h_align='left',
             v_align='center',
             text=os.path.basename(self.path),
             color=self.COL15,
@@ -593,7 +595,9 @@ class Player:
 
         self.time_text = bui.textwidget(
             parent=parent,
-            position=(215, row + 13),
+            position=(215, row - 2),
+            size=(235, 30),
+            h_align='left',
             v_align='center',
             color=self.COL15,
             text=f'{self.cur_label} / {self.dur_label}',
@@ -608,7 +612,8 @@ class Player:
             )
         self.speed_text = bui.textwidget(
             parent=parent,
-            position=(width - 140, row + 13),
+            position=(width - 170, row - 2),
+            size=(60, 30),
             h_align='center',
             v_align='center',
             color=self.COL15,
@@ -1327,7 +1332,7 @@ class Player:
         self.scrub_widgets = [
             bui.imagewidget(parent=self.parent, texture=white, opacity=0.6, size=(84, 24), position=(0, 114)),
             bui.textwidget(parent=self.parent, h_align='center', v_align='center', color=self.COL15,
-                           scale=0.8, maxwidth=80, position=(0, 126), text=''),
+                           scale=0.8, maxwidth=80, position=(0, 114), size=(84, 24), text=''),
         ]
         self.scrub_drag(x, y)
 
@@ -1340,7 +1345,7 @@ class Player:
         if self.scrub_widgets:
             cx = min(max(self.BAR_X + frac * self.progress_width, 42), self.screen_size[0] - 42)
             bui.imagewidget(self.scrub_widgets[0], position=(cx - 42, 114))
-            bui.textwidget(self.scrub_widgets[1], position=(cx, 126), text=self.cur_label)
+            bui.textwidget(self.scrub_widgets[1], position=(cx - 42, 114), text=self.cur_label)
         try:
             self.set_progress(frac)
             bui.imagewidget(self.nub, opacity=0.8)
