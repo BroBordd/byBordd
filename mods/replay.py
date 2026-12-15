@@ -3,7 +3,7 @@
 # Bug? Feedback? Telegram >> @BroBordd
 
 """
-Replay v3.2.0 - Simple replay player
+Replay v2.0.0 - Simple replay player
 
 Experimental. Feedback is appreciated.
 Adds a Replay tab to the watch window and a Replay button to the pause menu.
@@ -52,10 +52,10 @@ plugman = dict(
             "github": "BroBordd"
         },
     ],
-    version='3.2.0',
+    version='2.0.0',
 )
 
-VER = '3.2.0'
+VER = '2.0.0'
 
 
 SEEK_KEY = 'replayseek'
@@ -154,16 +154,16 @@ class Player:
     COL18 = (0.45, 0.45, 0.45)
     COL19 = (1, 0.8, 0)
 
-    ESTIMATE_MIN_SCAN = 0.05  # fraction of the file to scan before trusting the duration estimate
+    ESTIMATE_MIN_SCAN = 0.05
 
     def __init__(self, path, duration):
         self.path = path
-        self.duration_ms = duration  # Will be None initially
+        self.duration_ms = duration
         self.duration_sec = None if duration is None else duration / 1000
         self.scanning = duration is None
         self.scan_progress = [0, 1]
-        self.estimated_duration = 10.0  # Placeholder, not shown or used until estimate_ready
-        self.estimate_ready = duration is not None  # False until enough of the file is scanned to trust the estimate
+        self.estimated_duration = 10.0
+        self.estimate_ready = duration is not None
         self.confirmed_duration_sec = 0
         self.paused = self.cinema_mode = self.manual_zoom = False
         self.camera_look = None
@@ -197,10 +197,6 @@ class Player:
         self.dur_label = 'Scan 0%' if self.scanning else format_time(self.duration_sec)
         [setattr(self, attr, []) for attr in ['ui_widgets', 'cinema_widgets', 'cinema_ui_widgets']]
         
-        # The game (1.8) writes its seek snapshots in the compact stream framing
-        # but reads them back with the replay's own protocol, so seeking a replay
-        # recorded before protocol 44 (BombSquad 1.7) fails with 'invalid state
-        # message' and kills the session. Detect that up front and refuse to seek.
         self.protocol = None
         try:
             with open(path, 'rb') as f:
@@ -209,14 +205,11 @@ class Player:
             pass
         self.can_seek = self.protocol is None or self.protocol >= 44
         
-        # Start replay immediately
         bs.new_replay_session(path)
         
         self.speed = 1
         self.seen = False
         self.waited = 0.0
-        # Like BRP Studio: the replay session replaces the ui when it starts,
-        # so the overlay is only built once bs.is_in_replay() is true.
         self.watch_timer = bui.AppTimer(0.1, self.watch, repeat=True)
 
     def build(self):
@@ -241,7 +234,6 @@ class Player:
             self.scan_timer = bui.AppTimer(0.1, self.update_scan_progress, repeat=True)
 
     def watch(self):
-        """Tear our overlay down when the replay session ends (it outlives scenes)."""
         running = bs.is_in_replay()
         if not self.seen:
             if running:
@@ -279,7 +271,6 @@ class Player:
             parent.delete()
 
     def calculate_duration(self):
-        """Calculate duration in background thread with reduced load"""
         import time as pytime
         
         try:
@@ -297,10 +288,9 @@ class Player:
                     current_pos = f.tell()
                     self.scan_progress[0] = current_pos
                     
-                    # Yield control every 10ms to prevent freezing
                     current_time = pytime.time()
                     if current_time - last_yield > 0.01:
-                        pytime.sleep(0.005)  # Small sleep to reduce CPU load
+                        pytime.sleep(0.005)
                         last_yield = current_time
                     
                     b_data = f.read(1)
@@ -325,18 +315,13 @@ class Player:
                     
                     total_ms += _brp_scan_ms(raw_msg, compact)
                     
-                    # Update confirmed duration (this is safe to seek to!)
                     self.confirmed_duration_sec = total_ms / 1000
                     
-                    # Update estimated duration based on progress
-                    if current_pos > 1000:  # After reading at least 1KB
+                    if current_pos > 1000:
                         progress_percent = current_pos / file_size
                         if progress_percent > 0:
                             estimated_total_ms = total_ms / progress_percent
                             self.estimated_duration = max(10.0, estimated_total_ms / 1000)
-                            # The first stretch of a replay is setup-heavy and time-light, so
-                            # an early estimate is far too small. Wait for a meaningful share
-                            # of the file before the progress bar is allowed to use it.
                             if progress_percent >= self.ESTIMATE_MIN_SCAN:
                                 self.estimate_ready = True
             
@@ -923,7 +908,6 @@ class Player:
 
     def change_speed(self, direction):
         bs.set_replay_speed_exponent(bs.get_replay_speed_exponent() + direction)
-        # The engine clamps the exponent (+-3, x0.125..x8), so read back the real value
         new_exp = bs.get_replay_speed_exponent()
         self.speed = 2 ** new_exp
         if self.ui_visible:
@@ -947,15 +931,13 @@ class Player:
         self.progress_timer = bui.AppTimer(self.TICK, self.update_progress_ui, repeat=True)
 
     def seek(self, direction):
-        """Seek; while buffering, the estimated duration is used"""
         if not self.check_can_seek():
             return
         label = ['Forward by', 'Rewind by'][direction == -1]
-        amount = direction * 5  # fixed 5 second seek
+        amount = direction * 5
         
         new_time = (self.replay_time - self.start_time) + amount
         
-        # While buffering, seek against the estimated duration instead of refusing
         if not self.scanning:
             max_duration = self.duration_sec
         else:
@@ -1159,7 +1141,6 @@ class Player:
             return self.BOTTOM_BAR <= py <= self.screen_size[1] - 70
         return True
 
-    # Free camera, same mechanism as flashback.py (inverted look, left pad moves)
     def cam_start(self):
         if self.cam_man:
             return
@@ -1419,12 +1400,10 @@ class Player:
         self.scrub_widgets = []
 
     def jump(self, percent):
-        """Jump with WYSIWYG behavior - percent is based on the ESTIMATED duration while buffering"""
         if not self.check_can_seek():
             return
         if self.scanning and not self.estimate_ready:
             return
-        # Calculate target time based on ESTIMATED duration (what user sees on bar)
         if self.scanning:
             target_time = self.estimated_duration * percent
         else:
@@ -1483,7 +1462,6 @@ class Player:
             **kwargs
         )
 
-# Tools
 return_to_menu = lambda: bui.app.classic.return_to_main_menu_session_gracefully(reset_ui=False)
 show_warning = lambda text: (bui.getsound('block').play() or 1) and bui.screenmessage(text, color=(1, 1, 0))
 format_time = lambda seconds: strftime('%H:%M:%S', gmtime(seconds))
@@ -1525,8 +1503,6 @@ class _Huffman:
             nc+=1
     _T = None
     def _tables(self):
-        """Lookup tables over a 16 bit window (flag bit + <=15 bit code): for every
-        window, all complete symbols it holds and the bits they use. Built once."""
         T = type(self)._T
         if T is not None: return T
         nodes = self.nodes
@@ -1561,13 +1537,13 @@ class _Huffman:
         out = bytearray()
         bit = 0
         lim = bl - 16
-        while bit <= lim:  # fast path: whole 16 bit window is real data
+        while bit <= lim:
             bi = bit >> 3
             w = ((p[bi] | p[bi+1] << 8 | p[bi+2] << 16) >> (bit & 7)) & 0xFFFF
             out += M[w]
             bit += ML[w]
         nodes = self.nodes
-        while bit < bl:  # tail (<16 bits), bit exact like the original decoder
+        while bit < bl:
             if (p[bit >> 3] >> (bit & 7)) & 1:
                 bit += 1
                 n = 510
@@ -1583,11 +1559,7 @@ class _Huffman:
                 out.append((p[bi] if bb == 0 else (p[bi] >> bb) | (p[bi+1] << (8 - bb))) & 255)
                 bit += 8
         return bytes(out)
-# 1.8 replay format: protocol >= 39 adds an asset-package listing after the
-# 6 byte header; protocol >= 44 uses varint command lengths + zigzag varint
-# ints and may fold time steps into commands 65 / 67.
 def _brp_header(f):
-    """Read header from file at 0; returns (compact, data_offset, version)."""
     head = f.read(6)
     if len(head) < 6 or unpack('<I', head[:4])[0] != 83749:
         raise ValueError('not a brp file')
@@ -1633,22 +1605,19 @@ def _brp_commands(raw, compact):
             yield raw[off:off+size]
         off += size
 def _brp_step_ms(cmd, compact):
-    """ms of time advanced by one command (0 if it is not a time command)."""
     try:
         c = cmd[0]
         if c == 0:
             return _brp_zz(cmd, 1)[0] if compact else unpack('<i', cmd[1:5])[0]
-        if compact and c == 65:  # step scene graph + time step
+        if compact and c == 65:
             return _brp_zz(cmd, _brp_zz(cmd, 1)[1])[0]
-        if compact and c == 67:  # time step + step scene graph + time step
+        if compact and c == 67:
             pre, p = _brp_zz(cmd, 1)
             return pre + _brp_zz(cmd, _brp_zz(cmd, p)[1])[0]
     except Exception:
         pass
     return 0
 def _brp_scan_ms(raw, compact):
-    """Total ms advanced by all commands of one type-1 message. Same result as
-    summing _brp_step_ms over _brp_commands, but only parses time commands."""
     total, off, n = 0, 1, len(raw)
     while off < n:
         if compact:
