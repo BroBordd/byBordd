@@ -15,7 +15,7 @@ Features:
 - Ability to zoom in/out anywhere in the 3D world
 - Instant replay start with progressive duration scanning
 - Stream-like buffering (like YouTube) which plays while loading
-- Good UI with detailed toast pop ups
+- Clean, minimal UI
 - Ability to show/hide UI
 - Uses threading for non-blocking duration calculation
 - Dynamic progress bar that grows with estimated duration
@@ -238,7 +238,6 @@ class Player:
         self.watch_timer = None
         self.scan_timer = None
         self.exit_timer = None
-        self.info_timer = None
         self.idle_timer = None
         self.tap_timer = None
         self.stop()
@@ -379,28 +378,6 @@ class Player:
             depiction_backing_color=(0, 0, 0, 0),
             depiction=dataclass_to_json(CharacterViewerDepiction(spaz=SEEK_MARK))
         )
-        info_w, info_h = 443, 98
-        info_x, info_y = width / 2 - info_w / 2, height - 190
-        self.info_bg = bui.imagewidget(
-            texture=bui.gettexture('white'),
-            position=(info_x, info_y),
-            parent=self.parent,
-            size=(info_w, info_h),
-            opacity=0
-        )
-        self.info_title = bui.textwidget(
-            position=(width / 2 - 25, info_y + 62),
-            h_align='center',
-            scale=1.2,
-            parent=self.parent,
-            maxwidth=info_w - 20
-        )
-        self.info_text = bui.textwidget(
-            position=(width / 2 - 25, info_y + 10),
-            h_align='center',
-            parent=self.parent,
-            maxwidth=info_w - 20
-        )
 
     def glyph_button(self, pos, color, text_color, char, oac, offset, scale, shadow, repeat=False):
         self.ui_widgets.append(self.create_button(
@@ -410,7 +387,7 @@ class Player:
             parent=self.parent,
             text=char,
             color=text_color,
-            position=(pos[0] + offset[0], pos[1] + offset[1]),
+            position=(pos[0] + 25 + offset[0], pos[1] + 25 + offset[1]),
             h_align='center',
             v_align='center',
             scale=scale,
@@ -461,7 +438,7 @@ class Player:
             label=bui.SpecialChar.CLOSE.value,
             oac=self.exit
         ))
-        self.image_button((width - 140, height - 60), self.COL14, 'achievementOutline', (1.5, 1.5, 1.5), 3, 45, lambda: None)
+        self.image_button((width - 140, height - 60), self.COL14, 'circleOutline', (1.5, 1.5, 1.5), 6, 38, lambda: None)
 
         self.main_bar = bui.imagewidget(
             parent=parent,
@@ -503,21 +480,24 @@ class Player:
         widgets(self.nub)
 
         pos = (self.BAR_X, row)
-        widgets(self.create_button(p=parent, pos=pos, size=(50, 50), color=self.COL14, oac=self.toggle_pause))
-        self.pause_text = bui.textwidget(
-            parent=parent,
-            color=self.COL15,
-            position=(pos[0] + 12, pos[1] + 11),
-            scale=1.5,
-            shadow=0.3
+        self.pause_btn = self.create_button(
+            p=parent, pos=pos, size=(50, 50), color=self.COL14, textcolor=self.COL15,
+            text_scale=1.2, oac=self.toggle_pause
         )
-        widgets(self.pause_text)
+        widgets(self.pause_btn)
+        self.pause_bars = []
+        for dx in (17, 28):
+            bar = bui.imagewidget(
+                parent=parent, texture=white, color=self.COL15,
+                position=(pos[0] + dx, pos[1] + 15), size=(6, 20)
+            )
+            self.pause_bars.append(bar)
+            widgets(bar)
 
-        for i, (arrow, direction) in enumerate([('LEFT_ARROW', -1), ('RIGHT_ARROW', 1)]):
+        for i, (txt, direction) in enumerate([('-5', -1), ('+5', 1)]):
             self.glyph_button(
                 (self.BAR_X + 60 + 60 * i, row), self.COL14, self.COL15,
-                getattr(bui.SpecialChar, arrow).value,
-                CallPartial(self.seek, direction), (-1, 12), 1.7, 0.2, repeat=True
+                txt, CallPartial(self.seek, direction), (0, 0), 1.1, 0.2, repeat=True
             )
 
         self.time_text = bui.textwidget(
@@ -530,11 +510,10 @@ class Player:
         )
         widgets(self.time_text)
 
-        for x, arrow, direction in [(width - 260, 'REWIND_BUTTON', -1), (width - 140, 'FAST_FORWARD_BUTTON', 1)]:
+        for x, txt, direction in [(width - 260, '-', -1), (width - 140, '+', 1)]:
             self.glyph_button(
                 (x, row), self.COL14, self.COL15,
-                getattr(bui.SpecialChar, arrow).value,
-                CallPartial(self.change_speed, direction), (-2, 13), 1.8, 0.3, repeat=True
+                txt, CallPartial(self.change_speed, direction), (0, 0), 1.6, 0.3, repeat=True
             )
         self.speed_text = bui.textwidget(
             parent=parent,
@@ -741,7 +720,7 @@ class Player:
         self.cinema_busy = True
         if self.cinema_mode:
             self.animate_cinema(204, 14, -1)
-            bui.buttonwidget(self.cinema_button, label=bui.SpecialChar.UP_ARROW.value)
+            bui.buttonwidget(self.cinema_button, label='Show')
             self.destroy_cinema_ui()
         else:
             bui.buttonwidget(self.cinema_button, texture=bui.gettexture('white'))
@@ -812,7 +791,6 @@ class Player:
     def restart(self):
         self.loop()
         self.fix_pause()
-        self.show_message('Replay', f'Version {VER} BETA', self.COL12, self.COL13)
 
     def destroy_ui(self):
         self.ui_visible = False
@@ -822,37 +800,14 @@ class Player:
     def get_deletable_widgets(self):
         return self.ui_widgets
 
-    def show_message(self, title, text, color1, color2):
-        if getattr(self, 'exit_timer', 0) and getattr(self, 'exit_ready', 0):
-            self.exit_ready = self.exit_timer = False
-        self.info_timer = None
-        bui.imagewidget(self.info_bg, color=(0.15, 0.15, 0.15))
-        bui.textwidget(self.info_title, text=title, color=self.COL15)
-        bui.textwidget(self.info_text, text=text, color=self.COL15)
-        self.fade_info()
-        self.info_timer = bui.AppTimer(1.5, self.hide_message)
-
-    def hide_message(self):
-        self.fade_info(0.7, -0.1)
-        [bui.textwidget(w, text='') for w in [self.info_title, self.info_text] if w.exists()]
-
-    def fade_info(self, opacity=0, delta=0.1):
-        if opacity > 0.7 or opacity < 0:
-            return
-        if not self.info_bg.exists():
-            return
-        bui.imagewidget(self.info_bg, opacity=opacity)
-        bui.apptimer(0.02, CallPartial(self.fade_info, opacity + delta, delta))
-
     def toggle_pause(self, dry=False, silent=False):
         if not dry:
             self.paused = not self.paused
-        icon = getattr(bui.SpecialChar, ['PAUSE', 'PLAY'][self.paused] + '_BUTTON').value
         if self.ui_visible:
-            bui.textwidget(self.pause_text, text=icon)
+            bui.buttonwidget(self.pause_btn, label=bui.SpecialChar.PLAY_BUTTON.value if self.paused else '')
+            for bar in self.pause_bars:
+                bui.imagewidget(bar, opacity=0 if self.paused else 1)
         if not dry:
-            if not silent:
-                self.show_message(['Resume', 'Pause'][self.paused], os.path.basename(self.path) + f' of {os.path.getsize(self.path)} bytes', self.COL6, self.COL7)
             if self.paused:
                 self.stop()
                 bs.pause_replay()
@@ -881,7 +836,6 @@ class Player:
         if self.ui_visible:
             bui.textwidget(self.speed_text, text=f'{self.speed:g}x')
         label = 'Snail Mode' if self.speed <= 0.125 else 'Slow Motion' if self.speed < 1 else 'Quake Pro' if self.speed >= 8 else 'Fast Motion' if self.speed > 1 else 'Normal Speed'
-        self.show_message(label, f'Current exponent: x{self.speed}', self.COL2, self.COL3)
 
     def play(self):
         self.real_time = time()
@@ -924,7 +878,6 @@ class Player:
         self.real_time = time()
         self.fix_pause()
         amount = abs(round(amount, 2))
-        self.show_message('Seek', label + f" {amount} second{['s', ''][amount == 1]}", self.COL4, self.COL5)
     
     def check_can_seek(self):
         if self.can_seek:
@@ -1020,7 +973,6 @@ class Player:
         if not self.check_can_seek():
             return
         if self.scrub_basis() is None:
-            self.show_message('Estimating...', 'Duration not known yet', self.COL2, self.COL3)
             return
         self.scrubbing = True
         self.scrub_drag(x, y)
@@ -1058,7 +1010,6 @@ class Player:
         if not self.check_can_seek():
             return
         if self.scanning and not self.estimate_ready:
-            self.show_message('Estimating...', 'Duration not known yet', self.COL2, self.COL3)
             return
         # Calculate target time based on ESTIMATED duration (what user sees on bar)
         if self.scanning:
@@ -1073,12 +1024,7 @@ class Player:
         self.fix_pause()
 
     def exit(self):
-        if getattr(self, 'exit_ready', 0):
-            self.confirm_exit()
-            return
-        self.show_message('Exit', 'Press again to confirm', self.COL0, self.COL1)
-        self.exit_ready = True
-        self.exit_timer = bui.AppTimer(1.5, CallPartial(setattr, self, 'exit_ready', False))
+        self.confirm_exit()
 
     def confirm_exit(self):
         bui.fade_screen(0, time=0.75, endcall=CallPartial(bui.fade_screen, 1, time=0.75))
