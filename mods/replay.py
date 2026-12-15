@@ -186,6 +186,7 @@ class Player:
         self.cam_icons = []
         self.cam_widgets = []
         self.glyph_rects = []
+        self.scrub_widgets = []
         self.focus_widgets = []
         self.focus_active = False
         self.focus_frac = 0.5
@@ -266,6 +267,7 @@ class Player:
         _ba.set_camera_manual(False)
         self.scrubbing = False
         self.ring_kill()
+        self.scrub_clear()
         if self.seek_vid is not None:
             try:
                 bui.app.ui_v1.viewers.remove(self.seek_vid)
@@ -1022,8 +1024,12 @@ class Player:
 
     def focus_geom(self):
         width, height = self.screen_size
-        y0 = self.CAM_Y + 60
-        return width - 80, y0, min(130, height - 76 - y0)
+        y0 = self.CAM_Y + 54
+        return width - 80, y0, min(130, height - 64 - y0)
+
+    def focus_span(self):
+        x0, y0, h = self.focus_geom()
+        return y0 + 24, y0 + h - 12
 
     def focus_panel(self):
         x0, y0, h = self.focus_geom()
@@ -1036,20 +1042,24 @@ class Player:
         self.focus_frac = min(max(log(max(d, 2.0) / 2.0) / log(40.0), 0.0), 1.0)
         bg = bui.imagewidget(parent=self.parent, texture=white, color=self.COL14,
                              opacity=0.6, position=(x0, y0), size=(50, h))
+        lo, hi = self.focus_span()
         track = bui.imagewidget(parent=self.parent, texture=white, color=self.COL15,
-                                opacity=0.4, position=(x0 + 23.5, y0 + 12), size=(3, h - 24))
+                                opacity=0.4, position=(x0 + 23.5, lo), size=(3, hi - lo))
+        label = bui.textwidget(parent=self.parent, position=(x0 + 25, y0 + 10),
+                               h_align='center', v_align='center', scale=0.5,
+                               color=self.COL15, text='Focus', maxwidth=46)
         self.focus_knob = bui.imagewidget(parent=self.parent, texture=bui.gettexture('circle'),
                                           color=self.COL15, opacity=0.9,
                                           position=(x0 + 15, 0), size=(20, 20))
-        self.focus_widgets = [bg, track, self.focus_knob]
+        self.focus_widgets = [bg, track, self.focus_knob, label]
         self.focus_draw()
         return self.focus_widgets
 
     def focus_draw(self):
         if self.focus_knob.exists():
-            x0, y0, h = self.focus_geom()
+            lo, hi = self.focus_span()
             bui.imagewidget(self.focus_knob, position=(
-                x0 + 15, y0 + 12 + self.focus_frac * (h - 24) - 10))
+                self.focus_geom()[0] + 15, lo + self.focus_frac * (hi - lo) - 10))
 
     def focus_hit(self, x, y):
         width, height = self.screen_size
@@ -1058,8 +1068,8 @@ class Player:
         return x0 <= px <= x0 + 50 and y0 <= py <= y0 + h
 
     def focus_set(self, y):
-        x0, y0, h = self.focus_geom()
-        self.focus_frac = min(max((y * self.screen_size[1] - y0 - 12) / (h - 24), 0.0), 1.0)
+        lo, hi = self.focus_span()
+        self.focus_frac = min(max((y * self.screen_size[1] - lo) / (hi - lo), 0.0), 1.0)
         dist = 2.0 * 40.0 ** self.focus_frac
         f = self._n([self.gt[i] - self.gp[i] for i in range(3)])
         self.gt = [self.gp[i] + f[i] * dist for i in range(3)]
@@ -1313,6 +1323,12 @@ class Player:
         if self.scrub_basis() is None:
             return
         self.scrubbing = True
+        white = bui.gettexture('black')
+        self.scrub_widgets = [
+            bui.imagewidget(parent=self.parent, texture=white, opacity=0.6, size=(84, 24), position=(0, 114)),
+            bui.textwidget(parent=self.parent, h_align='center', v_align='center', color=self.COL15,
+                           scale=0.8, maxwidth=80, position=(0, 126), text=''),
+        ]
         self.scrub_drag(x, y)
 
     def scrub_drag(self, x, y):
@@ -1321,6 +1337,10 @@ class Player:
         frac = min(max((x * self.screen_size[0] - self.BAR_X) / self.progress_width, 0.0), 1.0)
         self.scrub_frac = frac
         self.cur_label = format_time(frac * self.scrub_basis())
+        if self.scrub_widgets:
+            cx = min(max(self.BAR_X + frac * self.progress_width, 42), self.screen_size[0] - 42)
+            bui.imagewidget(self.scrub_widgets[0], position=(cx - 42, 114))
+            bui.textwidget(self.scrub_widgets[1], position=(cx, 126), text=self.cur_label)
         try:
             self.set_progress(frac)
             bui.imagewidget(self.nub, opacity=0.8)
@@ -1337,11 +1357,18 @@ class Player:
         if not self.scrubbing:
             return
         self.scrubbing = False
+        self.scrub_clear()
         try:
             bui.imagewidget(self.nub, opacity=0.4)
         except ReferenceError:
             pass
         self.jump(self.scrub_frac)
+
+    def scrub_clear(self):
+        for w in self.scrub_widgets:
+            if w.exists():
+                w.delete()
+        self.scrub_widgets = []
 
     def jump(self, percent):
         """Jump with WYSIWYG behavior - percent is based on the ESTIMATED duration while buffering"""
