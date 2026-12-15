@@ -3,7 +3,7 @@
 # Bug? Feedback? Telegram >> @BroBordd
 
 """
-FileMan v1.4 - Advanced File Manager Plugin
+FileMan v1.0.1 - Advanced File Manager Plugin
 
 A comprehensive suite for in-game file management, including:
 - Core Operations: Copy, Move, Delete (with confirmation), Rename.
@@ -55,11 +55,11 @@ from threading import Thread
 from pathlib import Path
 import os, re, shutil
 from bauiv1 import _commonassets as _CMA, _uiv1assets as _UIA, _classicassets as _CLA
-cs = lambda c: c.value  # 1.8: SpecialChar values are the characters; charstr() is deprecated
+cs = lambda c: c.value
 
 class FileMan(MainWindow):
     main_window_should_preserve_selection = lambda s: False
-    VER = '1.3'
+    VER = '1.0.1'
     INS = []
     @classmethod
     def resize(c):
@@ -457,7 +457,6 @@ class FileMan(MainWindow):
                            size=(xs,ys),
                            position=(-2,0)
                         )
-                        # back button
                         b = bw(
                             parent=p,
                             position=(20,ys-70),
@@ -467,7 +466,6 @@ class FileMan(MainWindow):
                             oac=lambda:(cw(p,transition='out_scale'),s.laz())
                         )
                         cw(p,cancel_button=b)
-                        # title bar
                         ix = xs-110
                         iw(
                             parent=p,
@@ -485,7 +483,6 @@ class FileMan(MainWindow):
                             text='Download from URL',
                             maxwidth=ix-40
                         )
-                        # main content area
                         iw(
                             parent=p,
                             texture=gt('white'),
@@ -505,7 +502,6 @@ class FileMan(MainWindow):
                             scale=0.75,
                             maxwidth=xs-60
                         )
-                        # url input field
                         url_input = tw(
                             editable=True,
                             parent=p,
@@ -517,7 +513,6 @@ class FileMan(MainWindow):
                             allow_clear_button=True,
                             description='Any URL, domain, or data URI'
                         )
-                        # download button
                         def do_download():
                             url = tw(query=url_input).strip()
                             if not url:
@@ -530,7 +525,6 @@ class FileMan(MainWindow):
                                     import re
                                     from urllib.parse import urlparse, unquote
                                     
-                                    # Handle data URIs
                                     if url.startswith('data:'):
                                         match = re.match(r'data:([^;,]+)?(;base64)?,(.+)', url)
                                         if not match:
@@ -541,7 +535,6 @@ class FileMan(MainWindow):
                                         is_base64 = match.group(2) is not None
                                         data_part = match.group(3)
                                         
-                                        # Decode data
                                         if is_base64:
                                             try:
                                                 file_data = base64.b64decode(data_part)
@@ -551,7 +544,6 @@ class FileMan(MainWindow):
                                         else:
                                             file_data = unquote(data_part).encode('utf-8')
                                         
-                                        # Generate filename based on MIME type
                                         ext_map = {
                                             'image/png': '.png',
                                             'image/jpeg': '.jpg',
@@ -584,7 +576,6 @@ class FileMan(MainWindow):
                                         pushcall(GUN, from_other_thread=True)
                                         return
                                     
-                                    # Normalize URL - add https:// if missing protocol
                                     if not url.startswith(('http://', 'https://', 'ftp://')):
                                         url_normalized = 'https://' + url
                                     else:
@@ -592,16 +583,13 @@ class FileMan(MainWindow):
                                     
                                     parsed = urlparse(url_normalized)
                                     
-                                    # Extract filename from path or use domain name
                                     path_parts = parsed.path.rstrip('/').split('/')
                                     filename = path_parts[-1] if path_parts[-1] else None
                                     
-                                    # If no filename in path, generate from domain
                                     if not filename or '.' not in filename:
                                         domain = parsed.netloc.replace('www.', '')
                                         filename = f"{domain.replace('.', '_')}.html"
                                     
-                                    # Decode URL-encoded filename
                                     filename = unquote(filename)
                                     
                                     dest_path = os.path.join(var('cwd'), filename)
@@ -612,7 +600,6 @@ class FileMan(MainWindow):
                                             dest_path = os.path.join(var('cwd'), f"{base}_{counter}{ext}")
                                             counter += 1
                                     
-                                    # Determine connection type
                                     if url_normalized.startswith('https://'):
                                         from http.client import HTTPSConnection as Connection
                                         default_port = 443
@@ -620,7 +607,6 @@ class FileMan(MainWindow):
                                         from http.client import HTTPConnection as Connection
                                         default_port = 80
                                     
-                                    # Handle custom ports
                                     host = parsed.netloc
                                     port = default_port
                                     if ':' in host:
@@ -634,7 +620,6 @@ class FileMan(MainWindow):
                                     if parsed.query:
                                         path += '?' + parsed.query
                                     
-                                    # Make request
                                     conn = Connection(host, port)
                                     headers = {
                                         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
@@ -642,7 +627,6 @@ class FileMan(MainWindow):
                                     conn.request('GET', path, headers=headers)
                                     response = conn.getresponse()
                                     
-                                    # Handle redirects
                                     if response.status in (301, 302, 303, 307, 308):
                                         redirect_url = response.getheader('Location')
                                         conn.close()
@@ -657,7 +641,6 @@ class FileMan(MainWindow):
                                         data = response.read()
                                         conn.close()
                                         
-                                        # If empty response, save minimal HTML
                                         if not data:
                                             data = f'<!-- Downloaded from {url} -->\n<html><body>Empty response</body></html>'.encode('utf-8')
                                         
@@ -685,7 +668,6 @@ class FileMan(MainWindow):
                             size=(100,30),
                             oac=do_download
                         )
-                        # status hint
                         tw(
                             parent=p,
                             text='Supports http(s), data URIs, base64, any domain.\nDownloads entire html if no file found. Beta.',
@@ -1306,7 +1288,6 @@ class FileMan(MainWindow):
             position=(20,20),
             size=(fxs,fys)
         )
-        # List
         if not da: return
         n = len(da)
         p2 = sw(
@@ -1392,7 +1373,7 @@ class FileMan(MainWindow):
         s.COL_NUMBER = getattr(s, 'COL_NUMBER', (1.2, 1.2, 0.5))
         s.COL_OPERATOR = getattr(s, 'COL_OPERATOR', (1.5, 1.5, 1.5))
         s.COL_BRACKET = getattr(s, 'COL_BRACKET', (0.9, 0.9, 0.9))
-        s.COL_END_MARKER = getattr(s, 'COL_END_MARKER', (1.8, 0.6, 0.6)) # Neon Red for the marker
+        s.COL_END_MARKER = getattr(s, 'COL_END_MARKER', (1.8, 0.6, 0.6))
 
         da = s.statda
         end_marker = f'[End of chunk | Press {cs(sc.FAST_FORWARD_BUTTON)}]'
@@ -1405,7 +1386,6 @@ class FileMan(MainWindow):
         lines = [_ for _ in da.splitlines(True)]
         zc = len(str(az + len(lines)))
         ah = '\\n'
-#        da = ah.path.join([f"{str(i+1+az).zfill(zc)} | {_}" for i, _ in enumerate(lines)])
         da = ah.join([f"{str(i+1+az).zfill(zc)} | {_.rstrip()}" for i, _ in enumerate(lines)])
         z = len(da)
         p0 = s.statp0
@@ -1430,18 +1410,15 @@ class FileMan(MainWindow):
         q1 = cw(parent=p1, background=False, size=(rxs, fys))
         s.statkids += [q0, p1, q1]
 
-        # --- Main Rendering Loop ---
         i = 0
         nc = 0
         in_triple_comment = False
         triple_quote_char = None
-        is_first_char_offset_applied = False # Flag for the critical offset
+        is_first_char_offset_applied = False
         off = zc + 3
         try:
-#            mud = int(da[off] == '#')
             mud = 0
             try:
-                # Look for # anywhere in the first line after the line number prefix
                 line_end = da.find('\\n', off)
                 if line_end == -1:
                     line_end = len(da)
@@ -1454,7 +1431,6 @@ class FileMan(MainWindow):
             mud = 0
 
         while i < z:
-            # -- Priority 1: The End Marker --
             if not in_triple_comment and not mud and da.startswith(end_marker, i):
                 if not is_first_char_offset_applied:
                     po[0] -= l * 1.5; is_first_char_offset_applied = True
@@ -1466,7 +1442,6 @@ class FileMan(MainWindow):
                 i += len(end_marker)
                 continue
 
-            # -- Priority 2: Multi-line comment delimiters --
             if i + 2 < z and da[i:i+3] in ('"'*3, "'"*3):
                 chunk = da[i:i+3]
                 if not in_triple_comment or chunk == triple_quote_char * 3:
@@ -1481,20 +1456,15 @@ class FileMan(MainWindow):
                         s.statkids.append(tw(text=da[i], position=(po[0], po[1] - (3 if big else 0)), h_align='center', v_align='top', parent=q1, big=big, color=s.COL3 if big else s.COL0))
                         nc += 1; i += 1
                     continue
-            # -- Handle line continuation (backslash followed by newline) --
             if i + 3 <= z and da[i] == '\\' and da[i+1:i+3] == ah:
-                # Render the backslash
                 if not is_first_char_offset_applied:
                     po[0] -= l * 1.5; is_first_char_offset_applied = True
                 big = nc < zc
                 po[0] += l
                 s.statkids.append(tw(text='\\', position=(po[0], po[1] - (3 if big else 0)), h_align='center', v_align='top', parent=q1, big=big, color=s.COL_OPERATOR))
                 nc += 1
-                # Now handle the newline - move to next line
                 po[0] = pos[0] - l * 1.5; po[1] -= hh; nc = 0
-                # Skip past the backslash and newline
                 i += 3
-                # Update comment detection for new line
                 try:
                     mud = 0
                     if not in_triple_comment:
@@ -1507,18 +1477,12 @@ class FileMan(MainWindow):
                 except IndexError:
                     mud = 0
                 continue
-            # -- Priority 3: Newlines --
-#            if i + 1 < z and (
-#                (da[i:i+2]==ah)
-#            ):
             if i + 1 < z and da[i:i+2] == ah:
                 po[0] = pos[0]-l*1.5; po[1] -= hh; nc = 0
                 try:
-#                    mud = int(da[i + 2 + off] == '#' and not in_triple_comment)
                     mud = 0
                     if not in_triple_comment:
                         try:
-                            # Look for # anywhere in the current line after the line number prefix
                             line_start = i + 2
                             line_end = da.find('\\n', line_start)
                             if line_end == -1:
@@ -1533,8 +1497,6 @@ class FileMan(MainWindow):
                 i += 2
                 continue
 
-            # -- Priority 4: Render based on state (comment or code) --
-            # Apply the critical offset before rendering the first character
             if not is_first_char_offset_applied:
                 po[0] -= l * 1.5; is_first_char_offset_applied = True
 
@@ -1546,7 +1508,6 @@ class FileMan(MainWindow):
                 nc += 1; i += 1
                 continue
 
-            # -- Priority 5: Python Syntax Highlighting --
             char = da[i]; token = char; token_color = s.COL2
             if char in ("'", '"'):
                 k = i + 1
@@ -1649,7 +1610,6 @@ class FileMan(MainWindow):
         iw(s.rect,size=(x*1.2,y*1.2),position=(-x*0.1,-y*0.1))
         # cover
         iw(s.coverbg,size=(x-40,y-270))
-        # docks, secs, btns
         h = (x-80)
         f = y-191
         v = 18
@@ -1714,9 +1674,7 @@ class FileMan(MainWindow):
         obw(s.rfb,position=(251+e,f),size=(50,50))
         # pre
         obw(s.preb,position=(323+e,f),size=(50,50))
-        # skip the rest
         if skip: return
-        # continue heavy stuff
         s.coveri = 0.1
         s.spyt = tuck(0.05,lambda:s.spy(CallPartial(s._fresh,x,y,sl,pren)),repeat=True)
         aa = Thread(target=s.gfl)
@@ -1841,7 +1799,6 @@ class FileMan(MainWindow):
         )
         return gt(t)
     def slco(s,fl):
-        # cancel rename
         if s.clp == 4: s.cancel()
         sli = s.sl[0]
         for i,g in enumerate(zip(fl,s.fkids,s.fcons)):
@@ -2198,7 +2155,7 @@ def render(h,p,xs,ys,resolution=64,x_angle=0,y_angle=0):
                 import struct
                 x, y, z = struct.unpack('<fff', data[test_offset:test_offset+12])
                 if (all(abs(coord) < 1000 for coord in [x, y, z]) and 
-                    all(not (coord != coord) for coord in [x, y, z])):  # Check for NaN
+                    all(not (coord != coord) for coord in [x, y, z])):
                     test_vertices.append((x, y, z))
                 test_offset += stride
             except struct.error: break
@@ -2291,8 +2248,6 @@ def render(h,p,xs,ys,resolution=64,x_angle=0,y_angle=0):
                             color=(r, g, b)
                         )
 
-# Tools and Resources
-# Lambda means it won't be stored in memory unless called
 UI = lambda: app.ui_v1
 SCL = lambda a,b,c=None: [a,b,c][UI().uiscale.value] or b
 GSW = lambda t: strw(t,suppress_warning=True)
@@ -2306,7 +2261,6 @@ GUN = lambda: gs('gunCocking').play()
 def _snake(n):
     return re.sub(r'(?<=[a-z0-9])(?=[A-Z])','_',n).lower()
 def _find(kind,name):
-    # 1.8: assets are reached through asset-package wrapper modules, not by legacy name
     n = _snake(os.path.splitext(name)[0])
     for w in (_CMA,_UIA,_CLA):
         grp = getattr(w,kind,None)
@@ -2339,19 +2293,16 @@ COL = lambda: [
     (0,1,1)
 ]
 
-# Config
 def var(s,v=None):
     cfg = app.config; s = 'fm_'+s
     return cfg.get(s,v) if v is None else (cfg.__setitem__(s,v),cfg.commit())
 def con(v,t):
     if var(v) is None: var(v,t)
 
-# Default
 con('cwd',os.getcwd())
 con('star',[])
 con('col',COL())
 
-# Patches
 f = SUB.on_screen_size_change; SUB.on_screen_size_change = lambda *a,**k: (FileMan.resize(),f(*a,**k))
 bw = lambda *a,color=None,textcolor=None,oac=None,bg='white',label='',**k: obw(
     *a,
@@ -2376,8 +2327,6 @@ class byBordd(Plugin):
             _.sweep()
             _.bye()
     def kang(s):
-        # entry (1.8: settings is a doc-ui page; append a 5th button to its row,
-        # same approach as the community plugin-manager)
         from dataclasses import replace
         from typing import override
         import bauiv1lib.settings.allsettingsdocui as sd
@@ -2387,7 +2336,6 @@ class byBordd(Plugin):
         from bauiv1 import _classicassets as cla
         from babase import UIScale
         ACT = 'fileman'
-        # subclass whatever is installed now so other plugins' buttons chain
         Base = sd.AllSettingsController
         class FileManSettingsController(Base):
             @override
@@ -2419,6 +2367,5 @@ class byBordd(Plugin):
                 w = action.window
                 if not w.main_window_has_control(): return
                 w.main_window_replace(lambda:FileMan(action.widget))
-        # the game looks the controller up by name when settings opens
         sd.AllSettingsController = FileManSettingsController
 
