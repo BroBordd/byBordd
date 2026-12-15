@@ -88,9 +88,9 @@
         "mod_filename_base": "ender"
     },
     {
-        "mod_name": "FileMan",
-        "mod_fancy_name": "Advanced File Manager Plugin",
-        "mod_version": "1.0.1",
+        "mod_name": "FileMan v1.0.1 - Advanced File Manager Plugin",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
         "mod_description": "A comprehensive suite for in-game file management, including:\n- Core Operations: Copy, Move, Delete (with confirmation), Rename.\n- File Creation: Create New Files and Folders.\n- Download: Fetch files from HTTP(S) URLs, plain domains (auto-adds https://), data URIs (with base64 support for images/files), handles redirects, empty responses, and auto-generates filenames from MIME types or domains.\n- Navigation & Utilities: Editable Path Bar, Go Up, Refresh, Sort, Filter, and Bookmark (Star) favorite directories.\n- Text & Code Handling: View, Paginate, and Edit text/code files, featuring basic Python syntax highlighting.\n- Media Previews: Display/Preview built-in Textures (by asset name), Preview Replays, and Play/Pause Audio (.ogg) files.\n- 3D Mesh Visualization: Render Basic 3D Mesh Illustrations (.bob) with rotation and zoom controls.\n- Customization: Full UI Color Editor with RGB control and Reset to Default options.\n- Accessibility: Adds an access button to the main Settings Menu.",
         "api_version": 9,
         "mod_filename_base": "fileman"

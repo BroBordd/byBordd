@@ -32,6 +32,9 @@ from time import strftime, gmtime, time
 from textwrap import wrap
 from threading import Thread
 from struct import unpack
+import logging
+from bacommon.depiction import CharacterViewerDepiction, Depiction, DepictionTypeID
+from efro.dataclassio import dataclass_from_json, dataclass_to_json
 
 plugman = dict(
     plugin_name="replay",
@@ -52,6 +55,73 @@ plugman = dict(
 )
 
 VER = '3.1.1'
+
+
+SEEK_KEY = 'replayseek'
+SEEK_MARK = '__replayseek__'
+
+
+def _seek_type_id():
+    return DepictionTypeID.CHARACTER_VIEWER.value
+
+
+class SeekViewer(bui.Viewer):
+    def __init__(self):
+        self.sv = bs.SceneViewer(256, 256)
+        with self.sv.context:
+            bs.newnode('globals')
+        self.player = None
+
+    @property
+    def source(self):
+        return self.sv.source
+
+    def shutdown(self):
+        self.player = None
+        self.sv.shutdown()
+
+    def wants_presses(self):
+        return True
+
+    def handle_press(self, x, y):
+        if self.player is not None:
+            self.player.scrub_press(x)
+
+    def handle_drag(self, x, y):
+        if self.player is not None:
+            self.player.scrub_drag(x)
+
+    def handle_release(self):
+        if self.player is not None:
+            self.player.scrub_release()
+
+
+_seek_hooked = None
+
+
+def _seek_hook():
+    global _seek_hooked
+    ui = bui.app.ui_v1
+    tid = _seek_type_id()
+    cur = ui.live_depictions.get(tid)
+    if cur is not None and cur is _seek_hooked:
+        return
+
+    def maker(key, js):
+        try:
+            d = dataclass_from_json(Depiction, js)
+            if isinstance(d, CharacterViewerDepiction) and d.spaz == SEEK_MARK:
+                v = ui.viewers.get(key, SeekViewer)
+                if v is None:
+                    v = SeekViewer()
+                    ui.viewers.add(key, v)
+                return v
+        except Exception:
+            logging.exception('replay: seek viewer maker failed')
+        return cur(key, js) if cur is not None else None
+
+    _seek_hooked = maker
+    ui.live_depictions[tid] = maker
 
 
 class Player:
@@ -92,6 +162,9 @@ class Player:
         self.camera_look = None
         self.replay_time = self.start_time = self.progress_val = 0
         self.camera_zoom = 1
+        self.scrubbing = False
+        self.scrub_frac = 0.0
+        self.seek_vid = None
         [setattr(self, attr, []) for attr in ['ui_widgets', 'camera_widgets', 'hide_widgets', 'cinema_widgets', 'cinema_ui_widgets']]
         
         # The game (1.8) writes its seek snapshots in the compact stream framing
@@ -168,6 +241,13 @@ class Player:
         self.stop()
         self.stop_focus()
         _ba.set_camera_manual(False)
+        self.scrubbing = False
+        if self.seek_vid is not None:
+            try:
+                bui.app.ui_v1.viewers.remove(self.seek_vid)
+            except Exception:
+                pass
+            self.seek_vid = None
         parent = getattr(self, 'parent', None)
         if parent is not None and parent.exists():
             parent.delete()
@@ -438,9 +518,24 @@ class Player:
             size=(47, 47),
         ))
 
+        self.progress_width = width - 790
+        _seek_hook()
+        self.seek_vid = f'{SEEK_KEY}{id(self)}|{_seek_type_id()}'
+        seek_viewer = SeekViewer()
+        seek_viewer.player = self
+        bui.app.ui_v1.viewers.add(self.seek_vid, seek_viewer)
+        widgets(bui.imagewidget(
+            parent=parent,
+            position=(285, 15),
+            size=(self.progress_width, 50),
+            depiction_key=f'{SEEK_KEY}{id(self)}',
+            depiction_take_input=True,
+            depiction_backing_color=(0, 0, 0, 0),
+            depiction=dataclass_to_json(CharacterViewerDepiction(spaz=SEEK_MARK))
+        ))
+
         # Progress bar
         pos = (285, bar_height / 2 - 2)
-        self.progress_width = width - 790
         self.main_bar = bui.imagewidget(
             parent=parent,
             texture=bui.gettexture('white'),
@@ -493,22 +588,6 @@ class Player:
             maxwidth=100
         )
         widgets(self.duration_time_text)
-
-        # Seekbar sensors
-        sensor_x, sensor_y = (285, 15)
-        sensor_count = 100
-        tile_width = self.progress_width / sensor_count
-        for i in range(sensor_count):
-            widgets(bui.buttonwidget(
-                label='',
-                parent=parent,
-                position=(sensor_x + tile_width * i, sensor_y),
-                size=(tile_width, 50),
-                texture=bui.gettexture('empty'),
-                enable_sound=False,
-                on_activate_call=CallPartial(self.jump, i / sensor_count),
-                selectable=False
-            ))
 
         # Camera button
         widgets(self.create_button(
@@ -1145,6 +1224,42 @@ class Player:
         show_warning(f"Can't seek: this replay is from an older version (protocol {self.protocol}) and BombSquad 1.8 can't seek it")
         return False
     
+    def scrub_basis(self):
+        if self.scanning:
+            return self.estimated_duration if self.estimate_ready else None
+        return self.duration_sec or None
+
+    def scrub_press(self, x):
+        if not self.check_can_seek():
+            return
+        if self.scrub_basis() is None:
+            self.show_message('Estimating...', 'Duration not known yet', self.COL2, self.COL3)
+            return
+        self.scrubbing = True
+        self.scrub_drag(x)
+
+    def scrub_drag(self, x):
+        if not self.scrubbing:
+            return
+        frac = min(max(x, 0.0), 1.0)
+        self.scrub_frac = frac
+        nub_x, nub_y = self.nub_pos
+        try:
+            bui.imagewidget(self.nub, position=(nub_x + frac * self.progress_width, nub_y), opacity=0.8)
+            bui.textwidget(self.current_time_text, text=format_time(frac * self.scrub_basis()))
+        except ReferenceError:
+            pass
+
+    def scrub_release(self):
+        if not self.scrubbing:
+            return
+        self.scrubbing = False
+        try:
+            bui.imagewidget(self.nub, opacity=0.4)
+        except ReferenceError:
+            pass
+        self.jump(self.scrub_frac)
+
     def jump(self, percent):
         """Jump with WYSIWYG behavior - percent is based on the ESTIMATED duration while buffering"""
         if not self.check_can_seek():
@@ -1183,6 +1298,8 @@ class Player:
 
     def update_progress_ui(self):
         """Modified to handle scanning state with growing progress bar"""
+        if self.scrubbing:
+            return
         elapsed = self.replay_time - self.start_time
         
         # Determine the current max duration to check against
