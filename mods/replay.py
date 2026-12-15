@@ -161,7 +161,7 @@ class Player:
         self.estimated_duration = 10.0  # Placeholder, not shown or used until estimate_ready
         self.estimate_ready = duration is not None  # False until enough of the file is scanned to trust the estimate
         self.confirmed_duration_sec = 0
-        self.paused = self.camera_on = self.cinema_mode = self.manual_zoom = False
+        self.paused = self.cinema_mode = self.manual_zoom = False
         self.camera_look = None
         self.replay_time = self.start_time = self.progress_val = 0
         self.camera_zoom = 1
@@ -174,7 +174,7 @@ class Player:
         self.last_poke = time()
         self.cur_label = format_time(0)
         self.dur_label = 'Scan 0%' if self.scanning else format_time(self.duration_sec)
-        [setattr(self, attr, []) for attr in ['ui_widgets', 'camera_widgets', 'cinema_widgets', 'cinema_ui_widgets']]
+        [setattr(self, attr, []) for attr in ['ui_widgets', 'cinema_widgets', 'cinema_ui_widgets']]
         
         # The game (1.8) writes its seek snapshots in the compact stream framing
         # but reads them back with the replay's own protocol, so seeking a replay
@@ -358,7 +358,7 @@ class Player:
         self.last_poke = time()
 
     def idle_check(self):
-        busy = self.paused or self.camera_on or self.in_cinema or self.scrubbing or self.press is not None
+        busy = self.paused or self.in_cinema or self.scrubbing or self.press is not None
         if self.ui_visible and not busy and time() - self.last_poke > self.HIDE_AFTER:
             self.destroy_ui()
 
@@ -444,7 +444,7 @@ class Player:
         widgets(bui.imagewidget(parent=parent, texture=black, position=(0, -2), size=(width, 127), opacity=0.5))
         widgets(bui.textwidget(
             parent=parent,
-            position=(25, height - 47),
+            position=(self.BAR_X, height - 47),
             v_align='center',
             text=os.path.basename(self.path),
             color=self.COL15,
@@ -452,8 +452,16 @@ class Player:
             maxwidth=width - 190
         ))
 
-        self.image_button((width - 65, height - 60), self.COL14, 'crossOut', (1.5, 1.5, 1.5), 5, 40, self.exit)
-        self.image_button((width - 125, height - 60), self.COL14, 'achievementOutline', (1.5, 1.5, 1.5), 3, 45, self.toggle_camera)
+        widgets(self.create_button(
+            p=parent,
+            pos=(width - 80, height - 60),
+            size=(50, 50),
+            color=self.COL14,
+            textcolor=self.COL15,
+            label=bui.SpecialChar.CLOSE.value,
+            oac=self.exit
+        ))
+        self.image_button((width - 140, height - 60), self.COL14, 'achievementOutline', (1.5, 1.5, 1.5), 3, 45, lambda: None)
 
         self.main_bar = bui.imagewidget(
             parent=parent,
@@ -494,7 +502,7 @@ class Player:
         )
         widgets(self.nub)
 
-        pos = (20, row)
+        pos = (self.BAR_X, row)
         widgets(self.create_button(p=parent, pos=pos, size=(50, 50), color=self.COL14, oac=self.toggle_pause))
         self.pause_text = bui.textwidget(
             parent=parent,
@@ -507,14 +515,14 @@ class Player:
 
         for i, (arrow, direction) in enumerate([('LEFT_ARROW', -1), ('RIGHT_ARROW', 1)]):
             self.glyph_button(
-                (80 + 60 * i, row), self.COL14, self.COL15,
+                (self.BAR_X + 60 + 60 * i, row), self.COL14, self.COL15,
                 getattr(bui.SpecialChar, arrow).value,
                 CallPartial(self.seek, direction), (-1, 12), 1.7, 0.2, repeat=True
             )
 
         self.time_text = bui.textwidget(
             parent=parent,
-            position=(205, row + 13),
+            position=(215, row + 13),
             v_align='center',
             color=self.COL15,
             text=f'{self.cur_label} / {self.dur_label}',
@@ -522,7 +530,7 @@ class Player:
         )
         widgets(self.time_text)
 
-        for x, arrow, direction in [(width - 250, 'REWIND_BUTTON', -1), (width - 130, 'FAST_FORWARD_BUTTON', 1)]:
+        for x, arrow, direction in [(width - 260, 'REWIND_BUTTON', -1), (width - 140, 'FAST_FORWARD_BUTTON', 1)]:
             self.glyph_button(
                 (x, row), self.COL14, self.COL15,
                 getattr(bui.SpecialChar, arrow).value,
@@ -530,7 +538,7 @@ class Player:
             )
         self.speed_text = bui.textwidget(
             parent=parent,
-            position=(width - 190, row + 13),
+            position=(width - 200, row + 13),
             h_align='center',
             v_align='center',
             color=self.COL15,
@@ -539,150 +547,10 @@ class Player:
         )
         widgets(self.speed_text)
 
-        self.image_button((width - 70, row), self.COL14, 'replayIcon', (1.5, 1.5, 1.5), 2, 47, self.restart)
+        self.image_button((width - 80, row), self.COL14, 'replayIcon', (1.5, 1.5, 1.5), 2, 47, self.restart)
 
         self.toggle_pause(dry=True)
         self.update_progress_ui()
-
-    def create_camera_ui(self):
-        widgets = self.camera_widgets.append
-        cam_x, cam_y = (self.screen_size[0] - 255, 135)
-        self.camera_bg = bui.imagewidget(
-            parent=self.parent,
-            size=(235, 260),
-            position=(cam_x, cam_y),
-            texture=bui.gettexture('white'),
-            color=self.COL14,
-            opacity=0.05
-        )
-        widgets(self.camera_bg)
-
-        self.camera_bg2 = bui.imagewidget(
-            parent=self.parent,
-            size=(235, 100),
-            opacity=0.05,
-            position=(cam_x, cam_y + 267),
-            color=self.COL14,
-            texture=bui.gettexture('white')
-        )
-        widgets(self.camera_bg2)
-        self.fade_camera()
-        widgets(bui.textwidget(
-            parent=self.parent,
-            h_align='center',
-            v_align='center',
-            text='To maintain animated\nsmooth camera, keep\nzoom at auto.',
-            maxwidth=205,
-            max_height=190,
-            position=(cam_x + 92, cam_y + 300),
-            color=self.COL15
-        ))
-
-        widgets(self.create_button(
-            p=self.parent,
-            label='Reset',
-            color=self.COL14,
-            textcolor=self.COL15,
-            size=(205, 30),
-            pos=(cam_x + 15, cam_y + 7),
-            oac=self.reset_camera
-        ))
-
-        widgets(bui.imagewidget(
-            parent=self.parent,
-            size=(219, 2),
-            position=(cam_x + 8, cam_y + 44),
-            texture=bui.gettexture('white'),
-            color=self.COL15,
-            opacity=0.6
-        ))
-
-        widgets(self.create_button(
-            p=self.parent,
-            label='Look',
-            pos=(cam_x + 15, cam_y + 53),
-            color=self.COL14,
-            textcolor=self.COL15,
-            size=(205, 30),
-            oac=self.look
-        ))
-        self.look_text = bui.textwidget(
-            parent=self.parent,
-            text=str(round_tuple(self.camera_look) if self.camera_look else 'players'),
-            v_align='center',
-            h_align='center',
-            position=(cam_x + 92, cam_y + 90),
-            color=self.COL14,
-            maxwidth=205,
-            max_height=40
-        )
-        widgets(self.look_text)
-        widgets(bui.textwidget(
-            parent=self.parent,
-            text='Currently looking at:',
-            v_align='center',
-            h_align='center',
-            position=(cam_x + 92, cam_y + 120),
-            color=self.COL15,
-            maxwidth=205,
-            max_height=40
-        ))
-
-        widgets(bui.imagewidget(
-            parent=self.parent,
-            size=(219, 2),
-            position=(cam_x + 8, cam_y + 154),
-            texture=bui.gettexture('white'),
-            color=self.COL15,
-            opacity=0.6
-        ))
-
-        [widgets(self.create_button(
-            p=self.parent,
-            label=['-', '+'][i],
-            pos=(cam_x + 13 + 113 * i, cam_y + 163),
-            color=self.COL14,
-            textcolor=self.COL15,
-            size=(98, 30),
-            repeat=True,
-            oac=CallPartial(self.zoom, [1, -1][i])
-        )) for i in [0, 1]]
-        self.zoom_text = bui.textwidget(
-            parent=self.parent,
-            text=f'x{round(0.5 ** (self.camera_zoom - 1), 2)}' if self.camera_zoom != 1 else 'x1.0' if self.manual_zoom else 'auto',
-            v_align='center',
-            h_align='center',
-            position=(cam_x + 92, cam_y + 200),
-            color=self.COL14,
-            maxwidth=205,
-            max_height=40
-        )
-        widgets(self.zoom_text)
-        widgets(bui.textwidget(
-            parent=self.parent,
-            text='Current zoom:',
-            v_align='center',
-            h_align='center',
-            position=(cam_x + 92, cam_y + 227),
-            color=self.COL15,
-            maxwidth=205,
-            max_height=40
-        ))
-
-    def zoom(self, direction):
-        new_zoom = round(self.camera_zoom + direction * 0.05, 2)
-        if self.camera_zoom == 1 and not self.manual_zoom:
-            _ba.set_camera_manual(True)
-            self.camera_pos = _ba.get_camera_position()
-            self.camera_look = _ba.get_camera_target()
-            bui.textwidget(self.look_text, text=str(round_tuple(self.camera_look)))
-        if new_zoom == 1 and not self.manual_zoom:
-            _ba.set_camera_manual(False)
-            self.camera_look = None
-            bui.textwidget(self.look_text, text='players')
-        self.camera_zoom = new_zoom
-        bui.textwidget(self.zoom_text, text=f'x{round(0.5 ** (new_zoom - 1), 2)}' if new_zoom != 1 else 'x1.0' if self.manual_zoom else 'auto')
-        self.apply_zoom()
 
     def look(self):
         self.destroy_ui()
@@ -710,17 +578,6 @@ class Player:
 
     def focus(self):
         _ba.set_camera_target(*self.camera_look) if self.camera_look else 0
-
-    def apply_zoom(self):
-        if self.camera_zoom == 1 and not self.manual_zoom:
-            return
-        zoom = self.camera_zoom
-        target_x, target_y, target_z = _ba.get_camera_target()
-        pos_x, pos_y, pos_z = self.camera_pos
-        new_pos_x = target_x + (pos_x - target_x) * zoom
-        new_pos_y = target_y + (pos_y - target_y) * zoom
-        new_pos_z = target_z + (pos_z - target_z) * zoom
-        _ba.set_camera_position(new_pos_x, new_pos_y, new_pos_z)
 
     def stop_focus(self):
         self.focus_timer = None
@@ -952,48 +809,18 @@ class Player:
             _ba.set_camera_position(*self.camera_pos)
         self.exit_cinema()
 
-    def toggle_camera(self):
-        if self.camera_on:
-            self.camera_on = False
-            [w.delete() for w in self.camera_widgets]
-            self.camera_widgets.clear()
-            self.fade_camera(0.4, -0.1)
-        else:
-            self.camera_on = True
-            self.create_camera_ui()
-
-    def reset_camera(self):
-        _ba.set_camera_manual(False)
-        self.camera_look = None
-        self.manual_zoom = False
-        self.camera_zoom = 1
-        bui.textwidget(self.look_text, text='players')
-        bui.textwidget(self.zoom_text, text='auto')
-
-    def fade_camera(self, opacity=0, delta=0.1):
-        if opacity > 0.4 or opacity < 0:
-            if delta < 0:
-                self.camera_bg.delete()
-            return
-        if not self.camera_bg.exists():
-            return
-        bui.imagewidget(self.camera_bg, opacity=opacity)
-        bui.imagewidget(self.camera_bg2, opacity=opacity)
-        bui.apptimer(0.02, CallPartial(self.fade_camera, opacity + delta, delta))
-
     def restart(self):
         self.loop()
         self.fix_pause()
         self.show_message('Replay', f'Version {VER} BETA', self.COL12, self.COL13)
 
     def destroy_ui(self):
-        self.ui_visible = self.camera_on = False
+        self.ui_visible = False
         [w.delete() for w in self.get_deletable_widgets()]
         self.ui_widgets.clear()
-        self.camera_widgets.clear()
 
     def get_deletable_widgets(self):
-        return self.ui_widgets + self.camera_widgets
+        return self.ui_widgets
 
     def show_message(self, title, text, color1, color2):
         if getattr(self, 'exit_timer', 0) and getattr(self, 'exit_ready', 0):
