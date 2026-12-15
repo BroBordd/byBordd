@@ -3,7 +3,7 @@
 # Bug? Feedback? Discord >> @BrotherBoard
 
 """
-FontMan v1.4.0 - Font Manager
+FontMan v1.0.1 - Font Manager
 
 Adds a Font Manager button in the settings menu. Change the game's font to any
 TTF from GitHub. Load a source (cached on disk, re-pull anytime), pick a font,
@@ -69,7 +69,7 @@ try:
 except ImportError:
     builtin_asset_package_apvernums = None
 
-__version__ = '1.4.0'
+__version__ = '1.0.1'
 
 plugman = dict(
     plugin_name="fontman",
