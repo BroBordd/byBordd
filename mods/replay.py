@@ -185,6 +185,7 @@ class Player:
         self.tap_show = False
         self.cam_icons = []
         self.cam_widgets = []
+        self.glyph_rects = []
         self.focus_widgets = []
         self.focus_active = False
         self.focus_frac = 0.5
@@ -391,6 +392,8 @@ class Player:
             self.fade_base[id(bar)] = 0 if self.paused else 1
         for w, o in zip(self.cam_icons, self.cam_icon_ops()):
             self.fade_base[id(w)] = o
+        for w in self.glyph_rects:
+            self.fade_base[id(w)] = 0.5
         self.fade_t0 = time()
         self.fade_timer = bui.AppTimer(0.02, self.fade_step, repeat=True)
 
@@ -443,26 +446,32 @@ class Player:
         ))
         white = bui.gettexture('white')
         bx, by = pos
-        t = 4
+        t = 5
+        two = len(char) > 1
 
         def rect(x, y, w, h):
-            self.ui_widgets.append(bui.imagewidget(
-                parent=self.parent, texture=white, color=text_color,
-                position=(bx + x, by + y), size=(w, h)))
+            r = bui.imagewidget(
+                parent=self.parent, texture=white, color=text_color, opacity=0.5,
+                position=(bx + x, by + y), size=(w, h))
+            self.ui_widgets.append(r)
+            self.glyph_rects.append(r)
 
-        sign = 10 if len(char) > 1 else 18
-        total = sign + (t + 12 if len(char) > 1 else 0)
+        sign = 14 if two else 26
+        total = sign + (t + 3 * t if two else 0)
         x0 = (50 - total) / 2
         rect(x0, 25 - t / 2, sign, t)
         if char[0] == '+':
-            rect(x0 + sign / 2 - t / 2, 25 - sign / 2, t, sign)
-        if len(char) > 1:
-            dx, row = x0 + sign + t, lambda r: 35 - t * (r + 1)
-            rect(dx, row(0), 12, t)
+            half = (sign - t) / 2
+            rect(x0 + sign / 2 - t / 2, 25 + t / 2, t, half)
+            rect(x0 + sign / 2 - t / 2, 25 - t / 2 - half, t, half)
+        if two:
+            dx = x0 + sign + t
+            row = lambda r: 25 + 2.5 * t - t * (r + 1)
+            rect(dx, row(0), 3 * t, t)
             rect(dx, row(1), t, t)
-            rect(dx, row(2), 12, t)
-            rect(dx + 8, row(3), t, t)
-            rect(dx, row(4), 12, t)
+            rect(dx, row(2), 3 * t, t)
+            rect(dx + 2 * t, row(3), t, t)
+            rect(dx, row(4), 3 * t, t)
 
     def image_button(self, pos, color, texture, tint, inset, size, oac):
         btn = self.create_button(
@@ -868,6 +877,7 @@ class Player:
         self.ui_visible = False
         [w.delete() for w in self.get_deletable_widgets()]
         self.ui_widgets.clear()
+        self.glyph_rects.clear()
 
     def get_deletable_widgets(self):
         return self.ui_widgets
