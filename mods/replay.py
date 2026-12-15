@@ -560,7 +560,7 @@ class Player:
         self.nub_pos = (self.BAR_X - 25, self.BAR_Y - 22)
         self.nub = bui.imagewidget(
             parent=parent,
-            texture=bui.gettexture('nub'),
+            texture=bui.gettexture('circle'),
             size=(50, 50),
             position=self.nub_pos,
             opacity=0.4,
