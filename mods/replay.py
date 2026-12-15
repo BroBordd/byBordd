@@ -366,18 +366,27 @@ class Player:
     def fade_ui(self):
         if self.fade_timer is not None:
             return
-        base = {id(self.main_bar): 0.2 if self.scanning else 0.6,
-                id(self.loading_bar): 0.5 if self.scanning else 0,
-                id(self.played_bar): 0.9, id(self.nub): 0.4}
+        self.fade_base = {id(self.main_bar): 0.2 if self.scanning else 0.6,
+                          id(self.loading_bar): 0.5 if self.scanning else 0,
+                          id(self.played_bar): 0.9, id(self.nub): 0.4}
+        self.fade_t0 = time()
+        self.fade_timer = bui.AppTimer(0.02, self.fade_step, repeat=True)
+
+    def fade_step(self):
+        f = 1 - (time() - self.fade_t0) / self.FADE
+        if f <= 0:
+            self.finish_fade()
+            return
         for w in self.ui_widgets:
             if not w.exists():
                 continue
             if w.get_widget_type() == 'text':
-                bui.animate_array(w, 'color', 4, {0: (1, 1, 1, 1), self.FADE: (1, 1, 1, 0)})
+                bui.textwidget(w, color=(1, 1, 1, f))
+            elif w.get_widget_type() == 'button':
+                bui.buttonwidget(w, opacity=f)
             else:
-                b = base.get(id(w), 0.5 if w in self.shades else 1)
-                bui.animate(w, 'opacity', {0: b, self.FADE: 0})
-        self.fade_timer = bui.AppTimer(self.FADE, self.finish_fade)
+                b = self.fade_base.get(id(w), 0.5 if w in self.shades else 1)
+                bui.imagewidget(w, opacity=b * f)
 
     def finish_fade(self):
         self.fade_timer = None
@@ -406,19 +415,10 @@ class Player:
             depiction=dataclass_to_json(CharacterViewerDepiction(spaz=SEEK_MARK))
         )
 
-    def glyph_button(self, pos, color, text_color, char, oac, offset, scale, shadow, repeat=False):
+    def glyph_button(self, pos, color, text_color, char, oac, text_scale, repeat=False):
         self.ui_widgets.append(self.create_button(
-            p=self.parent, pos=pos, size=(50, 50), color=color, oac=oac, repeat=repeat
-        ))
-        self.ui_widgets.append(bui.textwidget(
-            parent=self.parent,
-            text=char,
-            color=text_color,
-            position=(pos[0] + 25 + offset[0], pos[1] + 25 + offset[1]),
-            h_align='center',
-            v_align='center',
-            scale=scale,
-            shadow=shadow
+            p=self.parent, pos=pos, size=(50, 50), color=color, oac=oac, repeat=repeat,
+            label=char, textcolor=text_color, text_scale=text_scale
         ))
 
     def image_button(self, pos, color, texture, tint, inset, size, oac):
@@ -527,7 +527,7 @@ class Player:
         for i, (txt, direction) in enumerate([('-5', -1), ('+5', 1)]):
             self.glyph_button(
                 (self.BAR_X + 60 + 60 * i, row), self.COL14, self.COL15,
-                txt, CallPartial(self.seek, direction), (0, 0), 1.1, 0.2, repeat=True
+                txt, CallPartial(self.seek, direction), 1.0, repeat=True
             )
 
         self.time_text = bui.textwidget(
@@ -543,7 +543,7 @@ class Player:
         for x, txt, direction in [(width - 260, '-', -1), (width - 140, '+', 1)]:
             self.glyph_button(
                 (x, row), self.COL14, self.COL15,
-                txt, CallPartial(self.change_speed, direction), (0, 0), 1.6, 0.3, repeat=True
+                txt, CallPartial(self.change_speed, direction), 1.5, repeat=True
             )
         self.speed_text = bui.textwidget(
             parent=parent,
