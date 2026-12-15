@@ -129,6 +129,7 @@ class Player:
     BAR_X = 30
     BAR_Y = 85
     HIDE_AFTER = 3.5
+    FADE = 0.3
     COL0 = (0.5, 0, 0)
     COL1 = (1, 0, 0)
     COL2 = (0.5, 0.5, 0)
@@ -170,6 +171,7 @@ class Player:
         self.touch_ring = None
         self.seek_vid = None
         self.ui_visible = self.in_cinema = self.moved = False
+        self.fade_timer = None
         self.press = self.last_tap = self.tap_timer = self.idle_timer = None
         self.last_poke = time()
         self.cur_label = format_time(0)
@@ -359,7 +361,32 @@ class Player:
     def idle_check(self):
         busy = self.paused or self.in_cinema or self.scrubbing or self.press is not None
         if self.ui_visible and not busy and time() - self.last_poke > self.HIDE_AFTER:
-            self.destroy_ui()
+            self.fade_ui()
+
+    def fade_ui(self):
+        if self.fade_timer is not None:
+            return
+        base = {id(self.main_bar): 0.2 if self.scanning else 0.6,
+                id(self.loading_bar): 0.5 if self.scanning else 0,
+                id(self.played_bar): 0.9, id(self.nub): 0.4}
+        for w in self.ui_widgets:
+            if not w.exists():
+                continue
+            if w.get_widget_type() == 'text':
+                bui.animate_array(w, 'color', 4, {0: (1, 1, 1, 1), self.FADE: (1, 1, 1, 0)})
+            else:
+                b = base.get(id(w), 0.5 if w in self.shades else 1)
+                bui.animate(w, 'opacity', {0: b, self.FADE: 0})
+        self.fade_timer = bui.AppTimer(self.FADE, self.finish_fade)
+
+    def finish_fade(self):
+        self.fade_timer = None
+        self.destroy_ui()
+
+    def cancel_fade(self):
+        self.fade_timer = None
+        self.destroy_ui()
+        self.create_ui()
 
     def create_surface(self):
         width, height = self.screen_size
@@ -417,8 +444,11 @@ class Player:
         row = 12
         self.progress_width = width - 2 * self.BAR_X
 
-        widgets(bui.imagewidget(parent=parent, texture=black, position=(0, height - 70), size=(width, 72), opacity=0.5))
-        widgets(bui.imagewidget(parent=parent, texture=black, position=(0, -2), size=(width, 127), opacity=0.5))
+        self.shades = [
+            bui.imagewidget(parent=parent, texture=black, position=(0, height - 70), size=(width, 72), opacity=0.5),
+            bui.imagewidget(parent=parent, texture=black, position=(0, -2), size=(width, 127), opacity=0.5)
+        ]
+        [widgets(w) for w in self.shades]
         widgets(bui.textwidget(
             parent=parent,
             position=(self.BAR_X, height - 47),
@@ -793,6 +823,7 @@ class Player:
         self.fix_pause()
 
     def destroy_ui(self):
+        self.fade_timer = None
         self.ui_visible = False
         [w.delete() for w in self.get_deletable_widgets()]
         self.ui_widgets.clear()
@@ -909,6 +940,8 @@ class Player:
             ring.delete()
 
     def touch_down(self, x, y):
+        if self.fade_timer is not None:
+            self.cancel_fade()
         self.poke()
         self.ring_move(x, y)
         self.press = (x, y, time())
@@ -920,7 +953,7 @@ class Player:
         side = 0 if x < 1 / 3 else 2 if x > 2 / 3 else 1
         last = self.last_tap
         self.tap_timer = None
-        if last is not None and last[0] == side and now - last[1] < 0.3:
+        if last is not None and last[0] == side and now - last[1] < 0.15:
             self.last_tap = None
             if side == 1:
                 self.toggle_pause()
@@ -928,16 +961,16 @@ class Player:
                 self.seek(1 if side == 2 else -1)
             return
         self.last_tap = (side, now)
-        self.tap_timer = bui.AppTimer(0.3, self.single_tap)
+        self.tap_timer = bui.AppTimer(0.15, self.single_tap)
 
     def single_tap(self):
         self.tap_timer = None
         if self.in_cinema:
             return
-        if self.ui_visible:
-            self.destroy_ui()
+        if self.ui_visible and self.fade_timer is None:
+            self.fade_ui()
         else:
-            self.create_ui()
+            self.cancel_fade() if self.fade_timer is not None else self.create_ui()
 
     def touch_move(self, x, y):
         self.poke()
