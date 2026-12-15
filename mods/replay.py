@@ -85,11 +85,11 @@ class SeekViewer(bui.Viewer):
 
     def handle_press(self, x, y):
         if self.player is not None:
-            self.player.scrub_press(x)
+            self.player.scrub_press(x, y)
 
     def handle_drag(self, x, y):
         if self.player is not None:
-            self.player.scrub_drag(x)
+            self.player.scrub_drag(x, y)
 
     def handle_release(self):
         if self.player is not None:
@@ -417,6 +417,23 @@ class Player:
         bar_height = self.bar_height
         parent = self.parent
 
+        _seek_hook()
+        self.screen_size = (width, height)
+        self.seek_vid = f'{SEEK_KEY}{id(self)}|{_seek_type_id()}'
+        seek_viewer = SeekViewer()
+        seek_viewer.player = self
+        bui.app.ui_v1.viewers.add(self.seek_vid, seek_viewer)
+        widgets(bui.imagewidget(
+            parent=parent,
+            position=(0, 0),
+            size=(width, height),
+            opacity=0,
+            depiction_key=f'{SEEK_KEY}{id(self)}',
+            depiction_take_input=True,
+            depiction_backing_color=(0, 0, 0, 0),
+            depiction=dataclass_to_json(CharacterViewerDepiction(spaz=SEEK_MARK))
+        ))
+
         # Exit button
         widgets(self.create_button(
             p=parent,
@@ -519,20 +536,6 @@ class Player:
         ))
 
         self.progress_width = width - 790
-        _seek_hook()
-        self.seek_vid = f'{SEEK_KEY}{id(self)}|{_seek_type_id()}'
-        seek_viewer = SeekViewer()
-        seek_viewer.player = self
-        bui.app.ui_v1.viewers.add(self.seek_vid, seek_viewer)
-        widgets(bui.imagewidget(
-            parent=parent,
-            position=(285, 15),
-            size=(self.progress_width, 50),
-            depiction_key=f'{SEEK_KEY}{id(self)}',
-            depiction_take_input=True,
-            depiction_backing_color=(0, 0, 0, 0),
-            depiction=dataclass_to_json(CharacterViewerDepiction(spaz=SEEK_MARK))
-        ))
 
         # Progress bar
         pos = (285, bar_height / 2 - 2)
@@ -1229,19 +1232,23 @@ class Player:
             return self.estimated_duration if self.estimate_ready else None
         return self.duration_sec or None
 
-    def scrub_press(self, x):
+    def scrub_press(self, x, y):
+        width, height = self.screen_size
+        px, py = x * width, y * height
+        if not (285 <= px <= 285 + self.progress_width and 15 <= py <= 65):
+            return
         if not self.check_can_seek():
             return
         if self.scrub_basis() is None:
             self.show_message('Estimating...', 'Duration not known yet', self.COL2, self.COL3)
             return
         self.scrubbing = True
-        self.scrub_drag(x)
+        self.scrub_drag(x, y)
 
-    def scrub_drag(self, x):
+    def scrub_drag(self, x, y):
         if not self.scrubbing:
             return
-        frac = min(max(x, 0.0), 1.0)
+        frac = min(max((x * self.screen_size[0] - 285) / self.progress_width, 0.0), 1.0)
         self.scrub_frac = frac
         nub_x, nub_y = self.nub_pos
         try:
