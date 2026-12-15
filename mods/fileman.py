@@ -57,9 +57,28 @@ import os, re, shutil
 from bauiv1 import _commonassets as _CMA, _uiv1assets as _UIA, _classicassets as _CLA
 cs = lambda c: c.value
 
+__version__ = '1.0.1'
+
+plugman = dict(
+    plugin_name="fileman",
+    description="Advanced in-game file manager. Copy, move, delete, rename, download, edit, preview. Adds a button to the settings menu.",
+    external_url="https://BroBordd.github.io/byBordd",
+    authors=[
+        {
+            "name": "BrotherBoard",
+            "email": "brobordd@gmail.com",
+            "discord": "BrotherBoard",
+            "github": "BroBordd"
+        },
+    ],
+    version=__version__,
+    min_engine_build=23058,
+)
+
+
 class FileMan(MainWindow):
     main_window_should_preserve_selection = lambda s: False
-    VER = '1.0.1'
+    VER = __version__
     INS = []
     @classmethod
     def resize(c):
