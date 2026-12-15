@@ -984,26 +984,69 @@ class Player:
     PAD_C = (60.0, 183.0)
     PAD_TRAVEL = 0.3 * 84.0
 
-    def ring_move(self, x, y):
+    RING = 44.0
+    RT = 0.18
+    LONG = 0.5
+    rg = None
+    rt = None
+
+    def ring_down(self, x, y):
         width, height = self.screen_size
-        pos = (x * width - self.RING_SIZE / 2, y * height - self.RING_SIZE / 2)
-        if self.touch_ring is None or not self.touch_ring.exists():
-            self.touch_ring = bui.imagewidget(
-                parent=self.parent,
-                texture=bui.gettexture('circleOutline'),
-                position=pos,
-                size=(self.RING_SIZE, self.RING_SIZE),
-                color=(1, 1, 1),
-                opacity=0.8
-            )
+        c = (min(max(x, 0.0), 1.0) * width, min(max(y, 0.0), 1.0) * height)
+        r = self.rg
+        if r is None:
+            self.rg = {'c': list(c), 'g': c, 'a': 0.0, 'd': 1, 'w': None, 's': 1.0}
         else:
-            bui.imagewidget(self.touch_ring, position=pos)
+            r.update(g=c, d=1, s=1.0)
+        if self.rt is None:
+            self.rt = bui.AppTimer(1 / 60, self.ring_step, repeat=True)
+
+    def ring_move(self, x, y):
+        r = self.rg
+        if r is not None and r['d'] > 0:
+            width, height = self.screen_size
+            r['g'] = (min(max(x, 0.0), 1.0) * width, min(max(y, 0.0), 1.0) * height)
+
+    def ring_up(self):
+        if self.rg is not None:
+            self.rg['d'] = -1
 
     def ring_kill(self):
-        ring = self.touch_ring
-        self.touch_ring = None
-        if ring is not None and ring.exists():
-            ring.delete()
+        self.rt = None
+        r, self.rg = self.rg, None
+        w = r and r['w']
+        if w is not None and w.exists():
+            w.delete()
+
+    def ring_step(self):
+        r = self.rg
+        if r is None:
+            self.ring_kill()
+            return
+        r['a'] = min(1.0, max(0.0, r['a'] + r['d'] / 60.0 / self.RT))
+        if r['d'] < 0 and r['a'] <= 0.0:
+            self.ring_kill()
+            return
+        c, g = r['c'], r['g']
+        c[0] += (g[0] - c[0]) * 0.35
+        c[1] += (g[1] - c[1]) * 0.35
+        pr = self.cam_pr
+        if r['d'] > 0 and pr and not pr['drag']:
+            p = min(1.0, (time() - pr['t']) / self.LONG)
+            e = p * p * (3.0 - 2.0 * p)
+            r['s'] += (1.0 - 0.45 * e - r['s']) * 0.35
+        else:
+            r['s'] += (1.0 - r['s']) * 0.25
+        e = 1.0 - (1.0 - r['a']) ** 3
+        sz = self.RING * r['s'] * (1.3 - 0.3 * e)
+        pos = (c[0] - sz / 2, c[1] - sz / 2)
+        w = r['w']
+        if w is not None and w.exists():
+            bui.imagewidget(w, position=pos, size=(sz, sz), opacity=0.9 * e)
+        elif self.parent.exists():
+            r['w'] = bui.imagewidget(
+                parent=self.parent, texture=bui.gettexture('circleOutline'),
+                position=pos, size=(sz, sz), color=(1.0, 1.0, 1.0), opacity=0.9 * e)
 
     def cam_icon_ops(self):
         return (0.9, 0.8) if self.cam_on else (0.45, 0.4)
@@ -1158,7 +1201,7 @@ class Player:
         d = [self.gt[i] - self.gp[i] for i in range(3)]
         dist = sqrt(sum(c * c for c in d)) or 1.0
         self.cam_pr = {
-            'x': x, 'y': y, 'drag': False, 'dist': dist,
+            'x': x, 'y': y, 't': time(), 'drag': False, 'dist': dist,
             'yaw': atan2(d[0], d[2]),
             'pitch': asin(max(-1.0, min(1.0, d[1] / dist))),
         }
@@ -1255,7 +1298,7 @@ class Player:
             self.pad_set(x, y)
             return
         if cam:
-            self.ring_move(x, y)
+            self.ring_down(x, y)
             self.cam_press(x, y)
         self.press = (x, y, time())
         self.moved = False
@@ -1293,7 +1336,7 @@ class Player:
                 self.moved = True
 
     def touch_up(self):
-        self.ring_kill()
+        self.ring_up()
         self.cam_pr = None
         if self.focus_active:
             self.focus_active = False
