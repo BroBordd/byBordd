@@ -510,8 +510,8 @@ class Player:
         [widgets(w) for w in self.shades]
         widgets(bui.textwidget(
             parent=parent,
-            position=(self.BAR_X, height - 62),
-            size=(width - 190, 30),
+            position=(self.BAR_X, height - 60),
+            size=(width - 190, 50),
             h_align='left',
             v_align='center',
             text=os.path.basename(self.path),
@@ -595,8 +595,8 @@ class Player:
 
         self.time_text = bui.textwidget(
             parent=parent,
-            position=(215, row - 2),
-            size=(235, 30),
+            position=(215, row),
+            size=(235, 50),
             h_align='left',
             v_align='center',
             color=self.COL15,
@@ -612,8 +612,8 @@ class Player:
             )
         self.speed_text = bui.textwidget(
             parent=parent,
-            position=(width - 170, row - 2),
-            size=(60, 30),
+            position=(width - 150, row),
+            size=(70, 50),
             h_align='center',
             v_align='center',
             color=self.COL15,
@@ -1050,7 +1050,7 @@ class Player:
         lo, hi = self.focus_span()
         track = bui.imagewidget(parent=self.parent, texture=white, color=self.COL15,
                                 opacity=0.4, position=(x0 + 23.5, lo), size=(3, hi - lo))
-        label = bui.textwidget(parent=self.parent, position=(x0, y0), size=(50, 20),
+        label = bui.textwidget(parent=self.parent, position=(x0, y0), size=(50, 24),
                                h_align='center', v_align='center', scale=0.5,
                                color=self.COL15, text='Focus', maxwidth=46)
         self.focus_knob = bui.imagewidget(parent=self.parent, texture=bui.gettexture('circle'),
