@@ -163,7 +163,7 @@
         "mod_name": "Replay v2.0.0 - Simple replay player",
         "mod_fancy_name": "N/A",
         "mod_version": "N/A",
-        "mod_description": "Experimental. Feedback is appreciated.\nAdds a Replay tab to the watch window and a Replay button to the pause menu.\n\nFeatures:\n- Common features (pause/play/seek/speed/replay)\n- Press on progress bar to seek anywhere\n- Advanced free camera target control\n- Ability to zoom in/out anywhere in the 3D world\n- Instant replay start with progressive duration scanning\n- Stream-like buffering (like YouTube) which plays while loading\n- Good UI with detailed toast pop ups\n- Ability to show/hide UI\n- Uses threading for non-blocking duration calculation\n- Dynamic progress bar that grows with estimated duration\n- Visual scan progress indicator with alternating % and time display",
+        "mod_description": "Adds a Replay tab to the watch window and a Replay button to the pause menu.\n\nFeatures:\n- Pause/play, seek, speed (x0.125 to x8)\n- Tap or drag progress bar to seek anywhere\n- Free camera with pad, zoom and focus panel\n- Instant start with progressive duration scan\n- Stream-like buffering, plays while loading\n- Auto-fading UI, show/hide, cinema mode\n- Threaded scan, built-in BRP parser",
         "api_version": 9,
         "mod_filename_base": "replay"
     },

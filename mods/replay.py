@@ -5,21 +5,16 @@
 """
 Replay v2.0.0 - Simple replay player
 
-Experimental. Feedback is appreciated.
 Adds a Replay tab to the watch window and a Replay button to the pause menu.
 
 Features:
-- Common features (pause/play/seek/speed/replay)
-- Press on progress bar to seek anywhere
-- Advanced free camera target control
-- Ability to zoom in/out anywhere in the 3D world
-- Instant replay start with progressive duration scanning
-- Stream-like buffering (like YouTube) which plays while loading
-- Clean, minimal UI
-- Ability to show/hide UI
-- Uses threading for non-blocking duration calculation
-- Dynamic progress bar that grows with estimated duration
-- Visual scan progress indicator with alternating % and time display
+- Pause/play, seek, speed (x0.125 to x8)
+- Tap or drag progress bar to seek anywhere
+- Free camera with pad, zoom and focus panel
+- Instant start with progressive duration scan
+- Stream-like buffering, plays while loading
+- Auto-fading UI, show/hide, cinema mode
+- Threaded scan, built-in BRP parser
 """
 
 from babase import Plugin
@@ -196,7 +191,7 @@ class Player:
         self.cur_label = format_time(0)
         self.dur_label = 'Scan 0%' if self.scanning else format_time(self.duration_sec)
         [setattr(self, attr, []) for attr in ['ui_widgets', 'cinema_widgets', 'cinema_ui_widgets']]
-        
+
         self.protocol = None
         try:
             with open(path, 'rb') as f:
@@ -204,9 +199,9 @@ class Player:
         except Exception:
             pass
         self.can_seek = self.protocol is None or self.protocol >= 44
-        
+
         bs.new_replay_session(path)
-        
+
         self.speed = 1
         self.seen = False
         self.waited = 0.0
@@ -272,31 +267,31 @@ class Player:
 
     def calculate_duration(self):
         import time as pytime
-        
+
         try:
             total_ms = 0
             last_yield = pytime.time()
-            
+
             with open(self.path, 'rb') as f:
                 f.seek(0, 2)
                 file_size = f.tell()
                 self.scan_progress[1] = file_size
                 f.seek(0)
                 compact = _brp_header(f)[0]
-                
+
                 while True:
                     current_pos = f.tell()
                     self.scan_progress[0] = current_pos
-                    
+
                     current_time = pytime.time()
                     if current_time - last_yield > 0.01:
                         pytime.sleep(0.005)
                         last_yield = current_time
-                    
+
                     b_data = f.read(1)
                     if not b_data:
                         break
-                    
+
                     b1, comp_len = b_data[0], 0
                     if b1 < 254:
                         comp_len = b1
@@ -304,19 +299,19 @@ class Player:
                         comp_len = int.from_bytes(f.read(2), 'little')
                     else:
                         comp_len = int.from_bytes(f.read(4), 'little')
-                    
+
                     if comp_len == 0:
                         continue
-                    
+
                     raw_msg = self.huffman.decompress(f.read(comp_len))
-                    
+
                     if not raw_msg or raw_msg[0] != 1:
                         continue
-                    
+
                     total_ms += _brp_scan_ms(raw_msg, compact)
-                    
+
                     self.confirmed_duration_sec = total_ms / 1000
-                    
+
                     if current_pos > 1000:
                         progress_percent = current_pos / file_size
                         if progress_percent > 0:
@@ -324,18 +319,18 @@ class Player:
                             self.estimated_duration = max(10.0, estimated_total_ms / 1000)
                             if progress_percent >= self.ESTIMATE_MIN_SCAN:
                                 self.estimate_ready = True
-            
+
             self.scan_progress[0] = self.scan_progress[1]
             self.duration_ms = total_ms
             self.duration_sec = total_ms / 1000
-            
+
         except Exception as e:
             self.duration_ms = 0
             self.duration_sec = 0
         finally:
             self.estimate_ready = True
             self.scanning = False
-    
+
     def update_scan_progress(self):
         if not self.scanning:
             self.scan_timer = None
@@ -935,31 +930,31 @@ class Player:
             return
         label = ['Forward by', 'Rewind by'][direction == -1]
         amount = direction * 5
-        
+
         new_time = (self.replay_time - self.start_time) + amount
-        
+
         if not self.scanning:
             max_duration = self.duration_sec
         else:
             max_duration = self.estimated_duration if self.estimate_ready else None
-        
+
         if (max_duration is not None and new_time >= max_duration) or (new_time <= 0):
             self.loop()
         else:
             self.start_time = self.replay_time - new_time
             self.reset_replay()
             bs.seek_replay(new_time)
-        
+
         self.real_time = time()
         self.fix_pause()
         amount = abs(round(amount, 2))
-    
+
     def check_can_seek(self):
         if self.can_seek:
             return True
         show_warning(f"Can't seek: this replay is from an older version (protocol {self.protocol}) and BombSquad 1.8 can't seek it")
         return False
-    
+
     RING_SIZE = 90
     FOV = 40.0
     PAD_D = 84.0
@@ -1408,7 +1403,7 @@ class Player:
             target_time = self.estimated_duration * percent
         else:
             target_time = self.duration_sec * percent
-        
+
         self.start_time = self.replay_time - target_time
         self.reset_replay()
         bs.seek_replay(target_time)
