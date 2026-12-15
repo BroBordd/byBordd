@@ -394,6 +394,9 @@ class Player:
             self.fade_base[id(w)] = o
         for w in self.glyph_rects:
             self.fade_base[id(w)] = 0.5
+        if self.cam_on:
+            for w, o in zip(self.focus_widgets, (0.6, 0.4, 0.9)):
+                self.fade_base[id(w)] = o
         self.fade_t0 = time()
         self.fade_timer = bui.AppTimer(0.02, self.fade_step, repeat=True)
 
@@ -522,8 +525,9 @@ class Player:
             label=bui.SpecialChar.CLOSE.value,
             oac=self.exit
         ))
-        if not self.cam_on:
-            [widgets(w) for w in self.cam_button()]
+        [widgets(w) for w in self.cam_button()]
+        if self.cam_on:
+            [widgets(w) for w in self.focus_panel()]
 
         self.main_bar = bui.imagewidget(
             parent=parent,
@@ -1039,6 +1043,7 @@ class Player:
                                           position=(x0 + 15, 0), size=(20, 20))
         self.focus_widgets = [bg, track, self.focus_knob]
         self.focus_draw()
+        return self.focus_widgets
 
     def focus_draw(self):
         if self.focus_knob.exists():
@@ -1070,26 +1075,23 @@ class Player:
 
     def toggle_cam(self):
         self.cam_on = not self.cam_on
-        old = {id(w) for w in self.cam_widgets}
-        self.ui_widgets[:] = [w for w in self.ui_widgets if id(w) not in old]
-        for w in self.cam_widgets:
+        old = self.cam_widgets + self.focus_widgets
+        ids = {id(w) for w in old}
+        self.ui_widgets[:] = [w for w in self.ui_widgets if id(w) not in ids]
+        for w in old:
             if w.exists():
                 w.delete()
-        self.cam_widgets = []
+        self.cam_widgets, self.focus_widgets = [], []
         if self.cam_on:
-            self.cam_button()
-            self.focus_panel()
             self.pad_make()
         else:
-            for w in self.focus_widgets:
-                if w.exists():
-                    w.delete()
-            self.focus_widgets = []
             self.pad_kill()
             self.ring_kill()
             self.cam_reset()
-            if self.ui_visible:
-                self.ui_widgets.extend(self.cam_button())
+        if self.ui_visible:
+            self.ui_widgets.extend(self.cam_button())
+            if self.cam_on:
+                self.ui_widgets.extend(self.focus_panel())
 
     def ring_allowed(self, x, y):
         if not self.cam_on:
@@ -1218,7 +1220,7 @@ class Player:
 
     def touch_down(self, x, y):
         self.poke()
-        if self.cam_on and self.focus_hit(x, y):
+        if self.cam_on and self.ui_visible and self.focus_hit(x, y):
             self.focus_active = True
             self.cam_start()
             self.focus_set(y)
