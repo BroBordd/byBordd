@@ -85,15 +85,15 @@ class SeekViewer(bui.Viewer):
 
     def handle_press(self, x, y):
         if self.player is not None:
-            self.player.scrub_press(x, y)
+            self.player.touch_down(x, y)
 
     def handle_drag(self, x, y):
         if self.player is not None:
-            self.player.scrub_drag(x, y)
+            self.player.touch_move(x, y)
 
     def handle_release(self):
         if self.player is not None:
-            self.player.scrub_release()
+            self.player.touch_up()
 
 
 _seek_hooked = None
@@ -164,6 +164,7 @@ class Player:
         self.camera_zoom = 1
         self.scrubbing = False
         self.scrub_frac = 0.0
+        self.touch_ring = None
         self.seek_vid = None
         [setattr(self, attr, []) for attr in ['ui_widgets', 'camera_widgets', 'hide_widgets', 'cinema_widgets', 'cinema_ui_widgets']]
         
@@ -242,6 +243,7 @@ class Player:
         self.stop_focus()
         _ba.set_camera_manual(False)
         self.scrubbing = False
+        self.ring_kill()
         if self.seek_vid is not None:
             try:
                 bui.app.ui_v1.viewers.remove(self.seek_vid)
@@ -427,7 +429,7 @@ class Player:
             parent=parent,
             position=(0, 0),
             size=(width, height),
-            opacity=0,
+            opacity=0.002,
             depiction_key=f'{SEEK_KEY}{id(self)}',
             depiction_take_input=True,
             depiction_backing_color=(0, 0, 0, 0),
@@ -1085,6 +1087,7 @@ class Player:
         self.show_message('Replay', f'Version {VER} BETA', self.COL12, self.COL13)
 
     def destroy_ui(self):
+        self.ring_kill()
         self.ui_visible = self.camera_on = False
         [w.delete() for w in self.get_deletable_widgets()]
         self.ui_widgets.clear()
@@ -1227,6 +1230,42 @@ class Player:
         show_warning(f"Can't seek: this replay is from an older version (protocol {self.protocol}) and BombSquad 1.8 can't seek it")
         return False
     
+    RING_SIZE = 90
+
+    def ring_move(self, x, y):
+        width, height = self.screen_size
+        pos = (x * width - self.RING_SIZE / 2, y * height - self.RING_SIZE / 2)
+        if self.touch_ring is None or not self.touch_ring.exists():
+            self.touch_ring = bui.imagewidget(
+                parent=self.parent,
+                texture=bui.gettexture('circleOutline'),
+                position=pos,
+                size=(self.RING_SIZE, self.RING_SIZE),
+                color=(1, 1, 1),
+                opacity=0.8
+            )
+        else:
+            bui.imagewidget(self.touch_ring, position=pos)
+
+    def ring_kill(self):
+        ring = self.touch_ring
+        self.touch_ring = None
+        if ring is not None and ring.exists():
+            ring.delete()
+
+    def touch_down(self, x, y):
+        self.ring_move(x, y)
+        self.scrub_press(x, y)
+
+    def touch_move(self, x, y):
+        if self.touch_ring is not None:
+            self.ring_move(x, y)
+        self.scrub_drag(x, y)
+
+    def touch_up(self):
+        self.ring_kill()
+        self.scrub_release()
+
     def scrub_basis(self):
         if self.scanning:
             return self.estimated_duration if self.estimate_ready else None
