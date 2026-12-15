@@ -439,9 +439,30 @@ class Player:
 
     def glyph_button(self, pos, color, text_color, char, oac, text_scale, repeat=False):
         self.ui_widgets.append(self.create_button(
-            p=self.parent, pos=pos, size=(50, 50), color=color, oac=oac, repeat=repeat,
-            label=char, textcolor=text_color, text_scale=text_scale
+            p=self.parent, pos=pos, size=(50, 50), color=color, oac=oac, repeat=repeat
         ))
+        white = bui.gettexture('white')
+        bx, by = pos
+        t = 4
+
+        def rect(x, y, w, h):
+            self.ui_widgets.append(bui.imagewidget(
+                parent=self.parent, texture=white, color=text_color,
+                position=(bx + x, by + y), size=(w, h)))
+
+        sign = 10 if len(char) > 1 else 18
+        total = sign + (t + 12 if len(char) > 1 else 0)
+        x0 = (50 - total) / 2
+        rect(x0, 25 - t / 2, sign, t)
+        if char[0] == '+':
+            rect(x0 + sign / 2 - t / 2, 25 - sign / 2, t, sign)
+        if len(char) > 1:
+            dx, row = x0 + sign + t, lambda r: 35 - t * (r + 1)
+            rect(dx, row(0), 12, t)
+            rect(dx, row(1), t, t)
+            rect(dx, row(2), 12, t)
+            rect(dx + 8, row(3), t, t)
+            rect(dx, row(4), 12, t)
 
     def image_button(self, pos, color, texture, tint, inset, size, oac):
         btn = self.create_button(
