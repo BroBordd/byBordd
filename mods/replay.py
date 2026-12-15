@@ -3,7 +3,7 @@
 # Bug? Feedback? Telegram >> @BroBordd
 
 """
-Replay v3.1.1 - Simple replay player
+Replay v3.2.0 - Simple replay player
 
 Experimental. Feedback is appreciated.
 Adds a Replay tab to the watch window and a Replay button to the pause menu.
@@ -28,6 +28,7 @@ from bauiv1 import CallPartial
 import bascenev1 as bs
 import _babase as _ba
 import os
+from math import asin, atan2, cos, radians, sin, sqrt, tan
 from time import strftime, gmtime, time
 from textwrap import wrap
 from threading import Thread
@@ -51,10 +52,10 @@ plugman = dict(
             "github": "BroBordd"
         },
     ],
-    version='3.1.1',
+    version='3.2.0',
 )
 
-VER = '3.1.1'
+VER = '3.2.0'
 
 
 SEEK_KEY = 'replayseek'
@@ -130,8 +131,8 @@ class Player:
     BAR_Y = 85
     HIDE_AFTER = 3.5
     FADE = 0.15
-    CAM_ON = (0.3, 0.55, 0.9)
     BOTTOM_BAR = 127
+    PAD_GREY = (0.6, 0.6, 0.6)
     COL0 = (0.5, 0, 0)
     COL1 = (1, 0, 0)
     COL2 = (0.5, 0.5, 0)
@@ -175,6 +176,14 @@ class Player:
         self.ui_visible = self.in_cinema = self.moved = False
         self.fade_timer = None
         self.cam_on = False
+        self.cam_man = False
+        self.cam_pr = None
+        self.pad_active = False
+        self.pad_v = None
+        self.pad_base = self.pad_thumb = None
+        self.cam_timer = None
+        self.tap_show = False
+        self.cam_icons = []
         self.ring_ok = False
         self.press = self.last_tap = self.tap_timer = self.idle_timer = None
         self.last_poke = time()
@@ -246,6 +255,7 @@ class Player:
         self.exit_timer = None
         self.idle_timer = None
         self.tap_timer = None
+        self.cam_timer = None
         self.stop()
         self.stop_focus()
         _ba.set_camera_manual(False)
@@ -375,6 +385,8 @@ class Player:
                           id(self.played_bar): 0.9, id(self.nub): 0.4}
         for bar in self.pause_bars:
             self.fade_base[id(bar)] = 0 if self.paused else 1
+        for w, o in zip(self.cam_icons, self.cam_icon_ops()):
+            self.fade_base[id(w)] = o
         self.fade_t0 = time()
         self.fade_timer = bui.AppTimer(0.02, self.fade_step, repeat=True)
 
@@ -389,7 +401,7 @@ class Player:
             if w.get_widget_type() == 'text':
                 bui.textwidget(w, color=(1, 1, 1, f))
             elif w.get_widget_type() == 'button':
-                bui.buttonwidget(w, opacity=f, textcolor=(*self.COL15, f))
+                bui.buttonwidget(w, opacity=f * (1 if (w is not self.cam_btn or self.cam_on) else 0.5), textcolor=(*self.COL15, f))
             else:
                 b = self.fade_base.get(id(w), 0.5 if w in self.shades else 1)
                 bui.imagewidget(w, opacity=b * f)
@@ -476,7 +488,20 @@ class Player:
             label=bui.SpecialChar.CLOSE.value,
             oac=self.exit
         ))
-        self.cam_btn = self.image_button((width - 140, height - 60), self.CAM_ON if self.cam_on else self.COL14, 'circleOutline', (1.5, 1.5, 1.5), 6, 38, self.toggle_cam)
+        cx, cy = width - 140, height - 60
+        self.cam_btn = self.create_button(
+            p=parent, pos=(cx, cy), size=(50, 50), color=self.COL14,
+            opacity=1 if self.cam_on else 0.5, oac=self.toggle_cam
+        )
+        widgets(self.cam_btn)
+        bo, to = self.cam_icon_ops()
+        tex = bui.gettexture('circle')
+        self.cam_icons = []
+        for d, col, o in ((34, self.PAD_GREY, bo), (17, (0, 0, 0), to)):
+            w = bui.imagewidget(parent=parent, texture=tex, color=col, opacity=o,
+                                position=(cx + 25 - d / 2, cy + 25 - d / 2), size=(d, d))
+            self.cam_icons.append(w)
+            widgets(w)
 
         self.main_bar = bui.imagewidget(
             parent=parent,
@@ -920,6 +945,10 @@ class Player:
         return False
     
     RING_SIZE = 90
+    FOV = 40.0
+    PAD_D = 84.0
+    PAD_C = (60.0, 183.0)
+    PAD_TRAVEL = 0.3 * 84.0
 
     def ring_move(self, x, y):
         width, height = self.screen_size
@@ -942,24 +971,165 @@ class Player:
         if ring is not None and ring.exists():
             ring.delete()
 
+    def cam_icon_ops(self):
+        return (0.9, 0.8) if self.cam_on else (0.45, 0.4)
+
     def toggle_cam(self):
         self.cam_on = not self.cam_on
-        bui.buttonwidget(self.cam_btn, color=self.CAM_ON if self.cam_on else self.COL14)
-        if not self.cam_on:
+        bui.buttonwidget(self.cam_btn, opacity=1 if self.cam_on else 0.5)
+        for w, o in zip(self.cam_icons, self.cam_icon_ops()):
+            bui.imagewidget(w, opacity=o)
+        if self.cam_on:
+            self.pad_make()
+        else:
+            self.pad_kill()
             self.ring_kill()
+            self.cam_pr = None
 
     def ring_allowed(self, x, y):
         if not self.cam_on:
             return False
-        return not (self.ui_visible and y * self.screen_size[1] < self.BOTTOM_BAR)
+        if self.ui_visible and self.fade_timer is None:
+            py = y * self.screen_size[1]
+            return self.BOTTOM_BAR <= py <= self.screen_size[1] - 70
+        return True
+
+    # Free camera, same mechanism as flashback.py (inverted look, left pad moves)
+    def cam_start(self):
+        if self.cam_man:
+            return
+        self.cam_man = True
+        self.camera_look = None
+        _ba.set_camera_manual(True)
+        self.cp = list(_ba.get_camera_position())
+        self.ct = list(_ba.get_camera_target())
+        self.gp, self.gt = list(self.cp), list(self.ct)
+        self.cam_timer = bui.AppTimer(1 / 60, self.cam_step, repeat=True)
+
+    @staticmethod
+    def _n(v):
+        l = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
+        return [v[0] / l, v[1] / l, v[2] / l]
+
+    def cam_step(self):
+        v = self.pad_v
+        if v and v[0] * v[0] + v[1] * v[1] >= 1e-4:
+            f = self._n([self.gt[i] - self.gp[i] for i in range(3)])
+            r = self._n([-f[2], 0.0, f[0]])
+            k = 8.4 / 60.0
+            mv = [(f[i] * v[1] + r[i] * v[0]) * k for i in range(3)]
+            self.gp = [self.gp[i] + mv[i] for i in range(3)]
+            self.gt = [self.gt[i] + mv[i] for i in range(3)]
+        moved = False
+        for cur, goal in ((self.cp, self.gp), (self.ct, self.gt)):
+            for i in range(3):
+                d = goal[i] - cur[i]
+                if abs(d) > 1e-4:
+                    cur[i] += d * 0.18
+                    moved = True
+        if moved:
+            _ba.set_camera_position(*self.cp)
+            _ba.set_camera_target(*self.ct)
+
+    def cam_press(self, x, y):
+        self.cam_start()
+        d = [self.gt[i] - self.gp[i] for i in range(3)]
+        dist = sqrt(sum(c * c for c in d)) or 1.0
+        self.cam_pr = {
+            'x': x, 'y': y, 'drag': False, 'dist': dist,
+            'yaw': atan2(d[0], d[2]),
+            'pitch': asin(max(-1.0, min(1.0, d[1] / dist))),
+        }
+
+    def cam_drag(self, x, y):
+        pr = self.cam_pr
+        if not pr:
+            return
+        dx, dy = x - pr['x'], y - pr['y']
+        if not pr['drag']:
+            if dx * dx + dy * dy < 0.0004:
+                return
+            pr['drag'] = True
+        width, height = self.screen_size
+        half = tan(radians(self.FOV) / 2)
+        hf = 2 * atan2(half * width / height, 1.0)
+        vf = radians(self.FOV)
+        yaw = pr['yaw'] + dx * hf
+        pitch = max(-1.4, min(1.4, pr['pitch'] - dy * vf))
+        d = pr['dist']
+        self.gt = [
+            self.gp[0] + d * sin(yaw) * cos(pitch),
+            self.gp[1] + d * sin(pitch),
+            self.gp[2] + d * cos(yaw) * cos(pitch),
+        ]
+
+    def pad_make(self):
+        if self.pad_base is not None and self.pad_base.exists():
+            return
+        tex = bui.gettexture('circle')
+        D, (cx, cy) = self.PAD_D, self.PAD_C
+        self.pad_base = bui.imagewidget(
+            parent=self.parent, texture=tex, color=self.PAD_GREY, opacity=0.35,
+            position=(cx - D / 2, cy - D / 2), size=(D, D))
+        self.pad_thumb = bui.imagewidget(
+            parent=self.parent, texture=tex, color=(0, 0, 0), opacity=0.35,
+            position=(cx - D / 4, cy - D / 4), size=(D / 2, D / 2))
+
+    def pad_kill(self):
+        self.pad_active = False
+        self.pad_v = None
+        for w in (self.pad_base, self.pad_thumb):
+            if w is not None and w.exists():
+                w.delete()
+        self.pad_base = self.pad_thumb = None
+
+    def pad_hit(self, x, y):
+        width, height = self.screen_size
+        cx, cy = self.PAD_C
+        return ((x * width - cx) ** 2 + (y * height - cy) ** 2) ** 0.5 <= self.PAD_D / 2 + 4.0
+
+    def pad_set(self, x, y):
+        width, height = self.screen_size
+        cx, cy = self.PAD_C
+        sx = (x * width - cx) / self.PAD_TRAVEL
+        sy = (y * height - cy) / self.PAD_TRAVEL
+        n = (sx * sx + sy * sy) ** 0.5
+        if n > 1.0:
+            sx, sy = sx / n, sy / n
+        self.pad_v = (sx, sy)
+        self.pad_draw(sx, sy)
+
+    def pad_draw(self, sx, sy):
+        w = self.pad_thumb
+        if w is not None and w.exists():
+            r = self.PAD_D / 4
+            bui.imagewidget(w, position=(self.PAD_C[0] + sx * self.PAD_TRAVEL - r,
+                                         self.PAD_C[1] + sy * self.PAD_TRAVEL - r))
+
+    def pad_end(self):
+        self.pad_active = False
+        self.pad_v = None
+        self.pad_draw(0.0, 0.0)
 
     def touch_down(self, x, y):
-        if self.fade_timer is not None:
-            self.cancel_fade()
         self.poke()
-        self.ring_ok = self.ring_allowed(x, y)
-        if self.ring_ok:
+        cam = self.ring_allowed(x, y)
+        self.tap_show = not self.ui_visible
+        if cam:
+            if self.ui_visible and self.fade_timer is None:
+                self.fade_ui()
+        elif self.fade_timer is not None:
+            self.cancel_fade()
+        self.ring_ok = cam
+        if cam and self.pad_hit(x, y):
+            self.ring_ok = False
+            self.pad_active = True
+            self.cam_start()
+            self.pad_set(x, y)
+            return
+        if cam:
             self.ring_move(x, y)
+            self.cam_press(x, y)
         self.press = (x, y, time())
         self.moved = False
         self.scrub_press(x, y)
@@ -971,6 +1141,8 @@ class Player:
         self.tap_timer = None
         if self.in_cinema:
             return
+        if self.cam_on and self.ring_ok and not self.tap_show:
+            return
         if self.ui_visible and self.fade_timer is None:
             self.fade_ui()
         else:
@@ -978,8 +1150,12 @@ class Player:
 
     def touch_move(self, x, y):
         self.poke()
+        if self.pad_active:
+            self.pad_set(x, y)
+            return
         if self.ring_ok and self.cam_on:
             self.ring_move(x, y)
+            self.cam_drag(x, y)
         self.scrub_drag(x, y)
         if self.press is not None:
             width, height = self.screen_size
@@ -988,6 +1164,12 @@ class Player:
 
     def touch_up(self):
         self.ring_kill()
+        self.cam_pr = None
+        if self.pad_active:
+            self.pad_end()
+            self.press = None
+            self.poke()
+            return
         was_scrubbing = self.scrubbing
         self.scrub_release()
         press, self.press = self.press, None
