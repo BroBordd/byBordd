@@ -96,7 +96,7 @@ class PlugTools(TAB):
                 s.bys.remove(_)
                 s.mem.pop(_,None)
                 if _ in s.bad: s.bad.remove(_)
-                push(f'Plugin {_} suddenly disappeared!\\nAnd so, was removed from list.',color=(1,1,0))
+                push(f'Plugin {_} suddenly disappeared!\nAnd so, was removed from list.',color=(1,1,0))
                 gs('block').play()
                 if s.hl() == _: app.config[s.KEY] = None
                 b = 1
@@ -111,7 +111,7 @@ class PlugTools(TAB):
                 continue
             if MT(_) != s.mem[_] and _ not in s.bad:
                 s.bad.append(_)
-                push(f'Plugin {_} was modified!\\nSee if you want to take action.',color=(1,1,0))
+                push(f'Plugin {_} was modified!\nSee if you want to take action.',color=(1,1,0))
                 gs('dingSmall').play()
                 b = 1
         if hasattr(s,'sp'):
