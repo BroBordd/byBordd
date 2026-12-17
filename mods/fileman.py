@@ -602,14 +602,10 @@ class FileMan(MainWindow):
                                     
                                     parsed = urlparse(url_normalized)
                                     
-                                    path_parts = parsed.path.rstrip('/').split('/')
-                                    filename = path_parts[-1] if path_parts[-1] else None
-                                    
-                                    if not filename or '.' not in filename:
+                                    filename = os.path.basename(unquote(parsed.path.rstrip('/')))
+                                    if filename in ('', '.', '..') or '.' not in filename:
                                         domain = parsed.netloc.replace('www.', '')
                                         filename = f"{domain.replace('.', '_')}.html"
-                                    
-                                    filename = unquote(filename)
                                     
                                     dest_path = os.path.join(var('cwd'), filename)
                                     if os.path.exists(dest_path):
