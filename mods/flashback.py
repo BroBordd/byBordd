@@ -3,7 +3,7 @@
 # Bug? Feedback? Discord >> @BrotherBoard
 
 """
-Flashback v1.1.0 - Clip That!
+Flashback v1.2.0 - Clip That!
 
 Adds a Flashback button to the pause menu for viewing, trimming and exporting
 clips from your replays.
@@ -49,7 +49,7 @@ from threading import Event, Lock, Thread
 from time import monotonic, strftime
 from struct import error as struct_error, pack as spack, unpack_from
 from random import random
-from os.path import basename, exists, getmtime, getsize, join
+from os.path import basename, exists, getmtime, getsize, isfile, join
 from os import listdir, remove
 from hashlib import blake2b
 from json import loads as jloads
@@ -63,6 +63,395 @@ try:
     from bauiv1 import warm_up_string_measure
 except ImportError:
     warm_up_string_measure = None
+BRP_SO = None
+LIBNAME = 'libbrp.so'
+REPO_URL = 'https://github.com/BroBordd/libbrp'
+NOLIB_MSG = f'No {LIBNAME} found in mods folder'
+NATIVE_ON = False
+_nb = None
+
+
+def note(text):
+    print('[flashback] ' + text)
+
+
+PH_READ = {1: (0.0, 0.04), 2: (0.04, 0.02), 3: (0.06, 0.64), 4: (0.70, 0.16), 5: (0.86, 0.14)}
+PH_XREAD = {1: (0.0, 0.06), 2: (0.06, 0.04), 3: (0.10, 0.90)}
+PH_NAME = {1: 'Reading file', 2: 'Indexing records', 3: 'Decoding records', 4: 'Scanning replay', 5: 'Loading activity'}
+NAT_HI = 0.6
+
+
+class _Watch:
+    def __init__(s, P, prog, ev, lo, hi, W):
+        s.P, s.prog, s.ev, s.lo, s.hi, s.W = P, prog, ev, lo, hi, W
+        s.best = lo
+        s.stop_ev = Event()
+        s.t = Thread(target=s.run, daemon=True)
+        s.t.start()
+
+    def poll(s):
+        P = s.P
+        if s.ev is not None and s.ev.is_set():
+            P.cancel = 1
+        ph = P.phase
+        w = s.W.get(ph)
+        if w is None or s.prog is None:
+            return
+        done, total = P.done, P.total
+        f = min(1.0, done / total) if total else 0.0
+        frac = max(s.best, s.lo + (s.hi - s.lo) * (w[0] + w[1] * f))
+        s.best = frac
+        if ph < 3:
+            step(s.prog, frac, 0, 0, PH_NAME[ph])
+        else:
+            step(s.prog, frac, min(done, total), total, PH_NAME[ph])
+
+    def run(s):
+        while not s.stop_ev.wait(0.04):
+            try:
+                s.poll()
+            except Exception:
+                pass
+
+    def stop(s):
+        s.stop_ev.set()
+        s.t.join(1.0)
+
+
+class _NativeBrp:
+    def __init__(s):
+        import ctypes as c
+        s.c = c
+        s.lib = None
+        s.path = None
+
+        class Cmd(c.Structure):
+            _fields_ = [('op', c.c_uint8), ('flags', c.c_uint8), ('shape', c.c_uint8), ('ref', c.c_uint8),
+                        ('rec', c.c_int32), ('n', c.c_int32 * 4), ('off', c.c_uint32), ('cnt', c.c_uint32)]
+
+        class ActS(c.Structure):
+            _fields_ = [('sid', c.c_int64), ('off', c.c_uint64), ('t0', c.c_int64), ('dur', c.c_int64),
+                        ('cur', c.c_int32), ('nth', c.c_int32), ('npre', c.c_uint32), ('pad', c.c_uint32)]
+
+        class Res(c.Structure):
+            _fields_ = [('version', c.c_int), ('nrec', c.c_uint32), ('nchunks', c.c_uint32), ('nthreads', c.c_uint32),
+                        ('hdr_end', c.c_uint64), ('npk', c.c_uint32),
+                        ('pk_off', c.POINTER(c.c_uint32)), ('pk_len', c.POINTER(c.c_uint32)),
+                        ('acts', c.POINTER(ActS)), ('nacts', c.c_uint32),
+                        ('out', c.POINTER(Cmd)), ('nout', c.c_size_t),
+                        ('ts', c.POINTER(c.c_int64)), ('fend', c.POINTER(c.c_uint64)),
+                        ('cum', c.POINTER(c.c_int64)), ('nframes', c.c_size_t),
+                        ('ms', c.c_int64), ('scene', c.c_int64), ('ss', c.c_int64),
+                        ('has_scene', c.c_int), ('has_ss', c.c_int),
+                        ('seen', c.c_uint64 * 256), ('bad', c.c_uint64),
+                        ('ncheck', c.c_uint32), ('co', c.POINTER(c.c_uint64)), ('ct', c.POINTER(c.c_int64)),
+                        ('t_frame', c.c_double), ('t_par', c.c_double), ('t_scan', c.c_double),
+                        ('t_ingest', c.c_double), ('t_total', c.c_double),
+                        ('d', c.c_void_p), ('dn', c.c_size_t), ('recs', c.c_void_p), ('chunks', c.c_void_p),
+                        ('own', c.c_void_p), ('used_act', c.c_int), ('pad_ua', c.c_int),
+                        ('stop_rec', c.c_int32), ('pad_sr', c.c_int32)]
+
+        class Prog(c.Structure):
+            _fields_ = [('phase', c.c_int32), ('cancel', c.c_int32), ('done', c.c_uint64), ('total', c.c_uint64)]
+
+        s.Cmd, s.ActS, s.Res, s.Prog = Cmd, ActS, Res, Prog
+        s.has_prog = False
+
+    def src(s):
+        import os
+        return BRP_SO or os.path.join(os.path.dirname(os.path.abspath(__file__)), LIBNAME)
+
+    def load(s):
+        c = s.c
+        import os, sys, platform, hashlib, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        src = s.src()
+        note('native: python %s | %s | machine %s | %d-bit' % (
+            sys.version.split()[0], sys.platform, platform.machine(), c.sizeof(c.c_void_p) * 8))
+        note('native: looking for %s' % src)
+        if not os.path.isfile(src):
+            note('native: file not found (put %s next to flashback.py); files here: %s' % (LIBNAME, sorted(os.listdir(here))))
+            return False
+        with open(src, 'rb') as f:
+            data = f.read()
+        sha = hashlib.sha256(data).hexdigest()
+        note('native: %s %d bytes, sha256 %s, head %s' % (LIBNAME, len(data), sha[:16], data[:4]))
+        tries = []
+        try:
+            cd = tempfile.gettempdir()
+            dst = os.path.join(cd, 'libbrp_%s.so' % sha[:12])
+            if not (os.path.isfile(dst) and os.path.getsize(dst) == len(data)):
+                with open(dst, 'wb') as f:
+                    f.write(data)
+                os.chmod(dst, 0o755)
+                note('native: copied to %s' % dst)
+            tries.append(('cache copy', dst))
+        except Exception as e:
+            note('native: copy to cache dir failed: %r' % (e,))
+        tries.append(('direct', src))
+        lib = None
+        for label, p in tries:
+            try:
+                lib = c.CDLL(p)
+                s.path = p
+                note('native: dlopen ok (%s) %s' % (label, p))
+                break
+            except OSError as e:
+                note('native: dlopen failed (%s) %s: %s' % (label, p, e))
+        if lib is None:
+            return False
+        try:
+            lib.brp_open.argtypes = [c.c_char_p, c.c_size_t, c.c_int, c.POINTER(c.c_int), c.c_int, c.c_int64, c.c_uint64]
+            lib.brp_open.restype = c.POINTER(s.Res)
+            lib.brp_open_x.argtypes = [c.c_char_p, c.c_size_t, c.c_int, c.POINTER(c.c_int)]
+            lib.brp_open_x.restype = c.POINTER(s.Res)
+            lib.brp_close.argtypes = [c.POINTER(s.Res)]
+            lib.brp_close.restype = None
+            lib.brp_build.restype = c.c_char_p
+            lib.brp_sizeof.argtypes = [c.c_int]
+            lib.brp_sizeof.restype = c.c_size_t
+            want = [32, c.sizeof(s.ActS), c.sizeof(s.Res), 72, 144]
+            got = [lib.brp_sizeof(i) for i in range(5)]
+            note('native: build %s | struct sizes C %s python %s' % (lib.brp_build().decode(), got, want))
+            if got != want:
+                note('native: struct size mismatch, native disabled')
+                return False
+            try:
+                if lib.brp_sizeof(5) == c.sizeof(s.Prog):
+                    lib.brp_open_p.argtypes = [c.c_char_p, c.c_size_t, c.c_int, c.POINTER(c.c_int), c.c_int,
+                                               c.c_int64, c.c_uint64, c.POINTER(s.Prog)]
+                    lib.brp_open_p.restype = c.POINTER(s.Res)
+                    lib.brp_open_xp.argtypes = [c.c_char_p, c.c_size_t, c.c_int, c.POINTER(c.c_int), c.POINTER(s.Prog)]
+                    lib.brp_open_xp.restype = c.POINTER(s.Res)
+                    s.has_prog = True
+                else:
+                    note('native: library has no progress support, rebuild from the libbrp repo')
+            except AttributeError:
+                note('native: library has no progress support, rebuild from the libbrp repo')
+        except Exception:
+            from traceback import format_exc
+            note('native: symbol setup failed:\n' + format_exc())
+            return False
+        s.lib = lib
+        return True
+
+    def xopen(s, path, cap, prog=None, cancel=None, lo=0.0, hi=0.0):
+        import struct as st
+        c = s.c
+        err = c.c_int(0)
+        if s.has_prog and (prog is not None or cancel is not None):
+            P = s.Prog()
+            w = _Watch(P, prog, cancel, lo, hi, PH_XREAD)
+            try:
+                R = s.lib.brp_open_xp(path.encode(), cap, 0, c.byref(err), c.byref(P))
+            finally:
+                w.stop()
+            if not R and err.value == -20:
+                raise InterruptedError
+        else:
+            R = s.lib.brp_open_x(path.encode(), cap, 0, c.byref(err))
+        if not R:
+            if err.value != -2:
+                note('native: brp_open_x failed, err %d' % err.value)
+            return None
+        r = R.contents
+        from types import SimpleNamespace as NS
+        nrec, nch = r.nrec, r.nchunks
+        rinfo = list(st.Struct('<QQQIIIIIIQQBB6x').iter_unpack(c.string_at(r.recs, nrec * 72))) if nrec else []
+        cb = c.string_at(r.chunks, (nch + 1) * 144)
+        CKF = st.Struct('<18Q')
+        ch = [CKF.unpack_from(cb, k * 144) for k in range(nch + 1)]
+        return NS(R=R, d=r.d, nrec=nrec, rinfo=rinfo, ch=ch, head=c.string_at(r.d, r.hdr_end),
+                  IN={}, FL={}, t_native=r.t_total)
+
+    def xclose(s, X):
+        s.lib.brp_close(X.R)
+
+    def read(s, path, attr, ints, cap, act, prog=None, ev=None):
+        import struct as st
+        from array import array as arr
+        c = s.c
+        lib = s.lib
+        ROW = st.Struct('<BBBBi4iII')
+        RECF = st.Struct('<QQQIIIIIIQQBB6x')
+        CKF = st.Struct('<18Q')
+        F32 = st.Struct('<f')
+        I32 = st.Struct('<i')
+        TAGOPS = frozenset((3, 4, 5, 7))
+        STRK = frozenset((11, 13, 15, 17, 55, 61, 69))
+        BLOB = frozenset((10, 20, 49))
+
+        def col(code, ptr, n):
+            a = arr(code)
+            if n and ptr:
+                a.frombytes(c.string_at(ptr, n * a.itemsize))
+            return a
+
+        err = c.c_int(0)
+        sel = (0 if act is None else 1, 0 if act is None else act.sid, 0 if act is None else act.off)
+        if s.has_prog and (prog is not None or ev is not None):
+            P = s.Prog()
+            w = _Watch(P, prog, ev, prog[0] if prog is not None else 0.0, NAT_HI, PH_READ)
+            try:
+                R = lib.brp_open_p(path.encode(), cap, 0, c.byref(err), *sel, c.byref(P))
+            finally:
+                w.stop()
+            if not R and err.value == -20:
+                return None
+        else:
+            R = lib.brp_open(path.encode(), cap, 0, c.byref(err), *sel)
+        if not R:
+            if err.value != -2:
+                note('native: brp_open failed, err %d' % err.value)
+            return None
+        try:
+            r = R.contents
+            nout, nrec, nch, nf = r.nout, r.nrec, r.nchunks, r.nframes
+            rows = ROW.iter_unpack(c.string_at(r.out, nout * 32)) if nout else iter(())
+            rinfo = list(RECF.iter_unpack(c.string_at(r.recs, nrec * 72))) if nrec else []
+            cb = c.string_at(r.chunks, (nch + 1) * 144)
+            IN, FL, CM = [], [], []
+            for k in range(nch + 1):
+                q = CKF.unpack_from(cb, k * 144)
+                IN.append(col('i', q[3], q[4]))
+                FL.append(col('f', q[6], q[7]))
+                CM.append(q[9])
+            cmds = []
+            ap = cmds.append
+            recs = arr('i')
+            ra = recs.append
+            tev = []
+            ninj = 0
+            lead = True
+            first_start = None
+            first_rec = None
+            sget = c.string_at
+            for i, (op, fl, sh, ref, rec, n0, n1, n2, n3, off, cnt) in enumerate(rows):
+                if not i & 4095:
+                    if ev is not None and ev.is_set():
+                        return None
+                    if prog is not None:
+                        step(prog, NAT_HI + 0.3 * i / max(1, nout), i, nout, 'Building commands')
+                ri = rinfo[rec]
+                inj = fl & 8
+                ci = nch if inj else ri[4]
+                k = attr.get(op)
+                if k is not None:
+                    sp = k[0]
+                    if sp == 'f':
+                        v = F32.unpack(I32.pack(n2))[0]
+                    elif sp == 'i':
+                        v = n2
+                    elif sp == 'fs':
+                        v = tuple(FL[ci][off:off + cnt])
+                    elif sp == 'is' or sp == 'ids':
+                        v = tuple(IN[ci][off:off + cnt])
+                    elif sp == 's':
+                        v = sget(ri[9] + off, cnt).decode('utf-8', 'replace')
+                    else:
+                        v = None
+                    a = (n0, n1, sp, k[1], v)
+                elif op in ints:
+                    a = (n0, n1, n2, n3)[:ints[op]]
+                elif op in BLOB:
+                    a = (n0, sget(ri[9] + off, cnt))
+                elif op in STRK:
+                    a = (n0, n1, sget(ri[9] + off, cnt).decode('utf-8', 'replace'))
+                elif op == 66:
+                    a = (list(IN[ci][off:off + 12]), list(IN[ci][off + 12:off + 12 + cnt]),
+                         list(FL[ci][n0:n0 + cnt]))
+                else:
+                    raise ValueError('unmapped op %d' % op)
+                ap((op, a))
+                if inj:
+                    ra(-1)
+                    if lead:
+                        ninj += 1
+                else:
+                    ra(rec)
+                    if lead:
+                        lead = False
+                        first_start = ri[0]
+                        first_rec = rec
+                    if op in TAGOPS:
+                        tev.append(i)
+
+            def recev(rk):
+                out = []
+                if rk is None or rk < 0:
+                    return out
+                ri = rinfo[rk]
+                if ri[8]:
+                    blob = sget(CM[ri[4]] + ri[7] * 32, ri[8] * 32)
+                    for (op, fl, sh, ref, rec, n0, n1, n2, n3, off, cnt) in ROW.iter_unpack(blob):
+                        if op in TAGOPS and not fl & 19:
+                            out.append((op, (n0, n1, n2, n3)[:ints[op]]))
+                return out
+
+            firstev = recev(first_rec)
+            stop_rec = r.stop_rec if r.stop_rec >= 0 else None
+            stopev = recev(stop_rec)
+            hpk = [sget(r.d + r.pk_off[i], r.pk_len[i]).decode('utf-8', 'replace') for i in range(r.npk)]
+            acts = [(r.acts[i].sid, r.acts[i].off, r.acts[i].t0, r.acts[i].dur, bool(r.acts[i].cur), r.acts[i].nth)
+                    for i in range(r.nacts)]
+            from collections import Counter as Ctr
+            from types import SimpleNamespace as NS
+            seen = Ctr({i: r.seen[i] for i in range(256) if r.seen[i]})
+            ct = col('q', c.cast(r.ct, c.c_void_p).value, r.ncheck).tolist()
+            co = col('Q', c.cast(r.co, c.c_void_p).value, r.ncheck).tolist()
+            return NS(
+                cmds=cmds, rec=recs, tev=tev, ninj=ninj, first_start=first_start,
+                first_rec=first_rec, firstev=firstev, stop_rec=stop_rec, stopev=stopev,
+                used_act=bool(r.used_act),
+                ts=col('q', c.cast(r.ts, c.c_void_p).value, nf).tolist(),
+                fend=col('Q', c.cast(r.fend, c.c_void_p).value, nf).tolist(),
+                cum=col('q', c.cast(r.cum, c.c_void_p).value, nf + 1).tolist(),
+                nout=nout, ms=r.ms, scene=r.scene if r.has_scene else None,
+                ss=r.ss if r.has_ss else None, seen=seen, bad=r.bad, ver=r.version,
+                hpk=hpk, size=r.dn, hdr_end=r.hdr_end, acts=acts, co=co, ct=ct,
+                tabs=ct[-1] if ct else 0, t_native=r.t_total)
+        finally:
+            lib.brp_close(R)
+
+
+def nat():
+    return _nb if NATIVE_ON and _nb is not None and _nb.lib is not None else None
+
+
+def engload():
+    global _nb
+    if _nb is not None and _nb.lib is not None:
+        return None
+    try:
+        if _nb is None:
+            _nb = _NativeBrp()
+        if not isfile(_nb.src()):
+            note('native: %s not found at %s' % (LIBNAME, _nb.src()))
+            return NOLIB_MSG
+        if _nb.load():
+            note('replay reader: native C (%s)' % _nb.path)
+            return None
+        return f'{LIBNAME} could not be loaded (see log)'
+    except Exception:
+        exception('native load')
+        return f'{LIBNAME} could not be loaded (see log)'
+
+
+def natload():
+    try:
+        return bool(app.config.get('Flashback Native C', False))
+    except Exception:
+        return False
+
+
+def natsave(v):
+    try:
+        app.config['Flashback Native C'] = bool(v)
+        app.config.commit()
+    except Exception:
+        pass
+
+
 plugman = dict(
     plugin_name="flashback",
     description=(
@@ -77,7 +466,7 @@ plugman = dict(
             "github": "BroBordd",
         },
     ],
-    version='1.1.0',
+    version='1.2.0',
     min_engine_build=23068,
 )
 
@@ -1093,6 +1482,8 @@ class Clip:
         s.acts = []
         s.act = None
         s.ss = None
+        s.how = 'python'
+        s.rt = 0.0
 
 
 class Act:
@@ -1535,14 +1926,156 @@ RET = {}
 LOCK = Lock()
 
 
+def rdn(path, cap, prog, ev, sel=None, bn=None):
+    tread = monotonic()
+    N = bn.read(path, ATTR, INTS, cap, sel, prog, ev)
+    if N is None or (ev is not None and ev.is_set()):
+        return None
+    if prog is not None:
+        step(prog, 0.9, 0, 0, 'Building frames')
+    cmds, rec, nj, nout = N.cmds, N.rec, N.ninj, N.nout
+    if sel is None:
+        cur = next((a for a in N.acts if a[4]), None)
+    else:
+        cur = next((a for a in N.acts if a[0] == sel.sid and a[1] == sel.off), None)
+    live = N.used_act
+    fb = cur is not None and not live
+    ins = {}
+    tag = Tagger()
+    tev = N.tev
+    skiprec = N.first_rec if live else None
+    stoprec = N.stop_rec
+    full = {}
+    if live and N.firstev:
+        full[skiprec] = N.firstev
+    if stoprec is not None:
+        full[stoprec] = N.stopev
+    groups = []
+    for k in full:
+        if k == skiprec and live and k != stoprec:
+            groups.append((k, full[k]))
+    i, nt = 0, len(tev)
+    while i < nt:
+        r = rec[tev[i]]
+        j = i
+        while j < nt and rec[tev[j]] == r:
+            j += 1
+        if r not in full and not (r == skiprec and live):
+            groups.append((r, [cmds[q] for q in tev[i:j]]))
+        i = j
+    if stoprec is not None:
+        groups.append((stoprec, full[stoprec]))
+    groups.sort(key=lambda g: g[0])
+    for r, evs in groups:
+        bf, af = [], []
+        for op, a in evs:
+            if op == 4:
+                if a[1] == 18:
+                    tag.p[a[2]] = a[0]
+            elif op == 5:
+                if a[0] in tag.p:
+                    af += tag.build(tag.p.pop(a[0]), a[0])
+            elif op == 7:
+                tag.p.pop(a[0], None)
+                if a[0] in tag.x:
+                    bf += tag.remove(a[0])
+            else:
+                bf += tag.drop(a[0])
+        if bf and not (live and r == skiprec):
+            lst = []
+            inj(lst, bf)
+            ins.setdefault(bisect_left(rec, r, nj), []).extend(lst)
+        if af and r != stoprec:
+            lst = []
+            inj(lst, af)
+            ins.setdefault(bisect_right(rec, r, nj), []).extend(lst)
+    fend, ts = N.fend, N.ts
+    keys = sorted(ins)
+    ki, nk = 0, len(keys)
+    frames = []
+    b = 0
+    for k in range(len(fend)):
+        e = fend[k]
+        if ki < nk and keys[ki] < e:
+            fr = []
+            p = b
+            while ki < nk and keys[ki] < e:
+                j = keys[ki]
+                fr += cmds[p:j]
+                fr += ins[j]
+                p = j
+                ki += 1
+            fr += cmds[p:e]
+        else:
+            fr = cmds[b:e]
+        frames.append((ts[k], fr))
+        b = e
+    tsl = list(ts)
+    cum = list(N.cum)
+    if ki < nk:
+        extra = [x for j in keys[ki:] for x in ins[j]]
+        nf = len(frames)
+        lop, la = cmds[nout - 1] if nout else (None, None)
+        bound = nf and lop in (0, 65) and N.ms == ts[nf - 1] + (la[0] if lop == 0 else la[1])
+        if nf and not bound:
+            frames[-1] = (ts[-1], frames[-1][1] + extra)
+        else:
+            frames.append((N.ms, extra))
+            tsl.append(N.ms)
+            cum.append(cum[-1])
+    clip = Clip()
+    clip.ver, clip.hpk, clip.size = N.ver, N.hpk, N.size
+    if sel is not None:
+        acts = []
+        act = sel
+    else:
+        acts = [] if fb else [Act(a[0], a[1], a[2], a[3], a[4], a[5], N.ss, None) for a in N.acts]
+        act = next((x for x in acts if x.cur), None)
+    clip.acts, clip.act = acts, act
+    clip.ss, clip.ms, clip.bad = N.ss, N.ms, N.bad
+    clip.seen = Counter(N.seen)
+    clip.partial = N.size >= cap
+    clip.scene = N.scene
+    clip.frames, clip.ts, clip.cum = frames, tsl, cum
+    clip.tr, clip.tabs = tread, N.tabs
+    try:
+        S = {'tr': tread, 't': N.tabs, 'co': N.co, 'ct': N.ct}
+        clip.chat = chatmap(S, N.size, act.t0 if (live or sel is not None) and act is not None else 0, clip.ms)
+    except Exception:
+        exception('chat')
+    if prog is not None:
+        prog[0] = 1.0
+    return clip
+
+
 def rd(path, cap=MAXB, prog=None, act=None, jump=True, ev=None):
     with LOCK:
         if ev is not None and ev.is_set():
             return None
-        if RET.get('path') != path:
-            RET.clear()
-            RET['path'] = path
-        return rdl(path, cap, prog, act, jump, ev)
+        t0 = monotonic()
+        clip = None
+        bn = nat()
+        if bn is not None and (act is not None or jump):
+            try:
+                clip = rdn(path, cap, prog, ev, act, bn)
+            except Exception:
+                exception('native read failed, falling back to python')
+                clip = None
+            if clip is not None:
+                clip.how = 'native C'
+            elif ev is not None and ev.is_set():
+                return None
+        if clip is None:
+            if RET.get('path') != path:
+                RET.clear()
+                RET['path'] = path
+            clip = rdl(path, cap, prog, act, jump, ev)
+            if clip is not None:
+                clip.how = 'python'
+        if clip is not None:
+            clip.rt = monotonic() - t0
+            note(f'replay read with {clip.how} in {int(clip.rt * 1000)}ms ({len(clip.frames)} frames)')
+        return clip
 
 
 def rdl(path, cap, prog, act, jump, ev):
@@ -1557,6 +2090,19 @@ def rdl(path, cap, prog, act, jump, ev):
     p = hdr[2]
     acts = None
     base = 0.0
+    if act is not None and act.pre is None:
+        S = RET.get('S')
+        if not okst(S, d):
+            RET.clear()
+            RET['path'] = path
+            S = RET['S'] = newscan(p)
+        fa = scan(d, S, prog, ev)
+        if fa is None:
+            return None
+        S['tr'] = tread
+        act = next((x for x in fa if x.sid == act.sid and x.off == act.off), None)
+        if act is None:
+            raise ValueError('activity not found')
     if act is None and jump:
         S = RET.get('S')
         if not okst(S, d):
@@ -1796,14 +2342,32 @@ def solo(its, tl, sid=None, only=None):
     return out, times
 
 
-def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True, only=None, prog=None):
+class _Redo(Exception):
+    pass
+
+
+def tagev(tag, evs):
+    bf, af = [], []
+    for op, a in evs:
+        if op == 4:
+            if a[1] == 18:
+                tag.p[a[2]] = a[0]
+        elif op == 5:
+            if a[0] in tag.p:
+                af += tag.build(tag.p.pop(a[0]), a[0])
+        elif op == 7:
+            tag.p.pop(a[0], None)
+            if a[0] in tag.x:
+                bf += tag.remove(a[0])
+        else:
+            bf += tag.drop(a[0])
+    return bf, af
+
+
+def xpy(src, size, cancel, prog, keys):
     d = ld(src, size, prog=prog)
     p = header(d)[2]
-    its = []
-    tl = []
-    t = 0
-    fin = False
-    seen = 0
+    yield (0, bytes(d[:p]))
     tag = Tagger()
     num = nrec(d, p) if prog is not None else 0
     lo = prog[0] if prog is not None else 0.0
@@ -1815,7 +2379,7 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=Non
         try:
             raw = decode(r)
         except ValueError:
-            break
+            return
         if not raw:
             continue
         if raw[0] == 1:
@@ -1826,26 +2390,169 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=Non
                         op, a = parse(cc)
                     except Exception:
                         op, a = cc[0], None
-                    if until is not None and a is not None and op in (2, 3) and a[0] == until[0]:
-                        if op == 2:
-                            seen += 1
-                        elif seen == until[1]:
-                            fin = True
-                            break
-                    its.append((1, bytes(cc), op, a, t < ms))
-                    tl.append(t)
-                    if op in (0, 65):
-                        t += a[0] if op == 0 else a[1]
-                        if endms is not None and t >= endms:
-                            fin = True
-                            break
-                if fin:
-                    break
+                    yield (1, cc, op, a)
         else:
-            its.append((2, bytes(r), raw, None, t < ms))
-            tl.append(t)
-        if fin:
-            break
+            yield (2, bytes(r), raw, None)
+
+
+def xnative(src, size, cancel, prog, keys, bn):
+    lo = prog[0] if prog is not None else 0.0
+    X = bn.xopen(src, size or 0, prog, cancel, lo, lo + 0.5 * (0.7 - lo))
+    if X is None:
+        raise _Redo()
+    import struct as st
+    from array import array as arr
+    sget = bn.c.string_at
+    ROW = st.Struct('<BBBBi4iII')
+    F32 = st.Struct('<f')
+    I32 = st.Struct('<i')
+    TAGOPS = (3, 4, 5, 7)
+    STR = (11, 13, 15, 17, 55, 61, 69)
+    try:
+        lo = lo + 0.5 * (0.7 - lo)
+        num = X.nrec
+        yield (0, X.head)
+        tag = Tagger()
+
+        def pool(kind, ci):
+            cache = X.IN if kind == 'i' else X.FL
+            v = cache.get(ci)
+            if v is None:
+                q = X.ch[ci]
+                ptr, n = (q[3], q[4]) if kind == 'i' else (q[6], q[7])
+                v = arr(kind)
+                if n and ptr:
+                    v.frombytes(sget(ptr, n * 4))
+                cache[ci] = v
+            return v
+
+        for i in range(num):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError
+            if prog is not None:
+                step(prog, lo + (0.7 - lo) * (i + 1) / max(1, num), i + 1, num, 'Reading records')
+            ri = X.rinfo[i]
+            kind, ln = ri[11], ri[3]
+            if kind == 3:
+                return
+            if not ln:
+                continue
+            raw = sget(ri[9], ln)
+            if kind != 1:
+                yield (2, sget(X.d + ri[2], ri[1] - ri[2]), raw, None)
+                continue
+            ci, e0, ne = ri[4], ri[7], ri[8]
+            if not ne:
+                continue
+            ck = X.ch[ci]
+            rows = list(ROW.iter_unpack(sget(ck[9] + e0 * 32, ne * 32)))
+            sp = arr('I')
+            sp.frombytes(sget(ck[15] + e0 * 8, ne * 8))
+            items = []
+            evs = []
+            for q, (op, fl, sh, ref, rec, n0, n1, n2, n3, off, cnt) in enumerate(rows):
+                if fl & 16:
+                    raise _Redo()
+                if fl & 64:
+                    cc = bytes([op]) + zz(n0) + raw[sp[2 * q]: sp[2 * q] + sp[2 * q + 1]]
+                elif fl & 32:
+                    cc = tcmd(op, *(n0, n1, n2, n3)[:INTS[op]])
+                else:
+                    cc = raw[sp[2 * q]: sp[2 * q] + sp[2 * q + 1]]
+                if fl & 3:
+                    a = None
+                else:
+                    k = ATTR.get(op)
+                    if k is not None:
+                        sk = k[0]
+                        if sk == 'f':
+                            v = F32.unpack(I32.pack(n2))[0]
+                        elif sk == 'i':
+                            v = n2
+                        elif sk == 'fs':
+                            v = tuple(pool('f', ci)[off:off + cnt])
+                        elif sk == 'is' or sk == 'ids':
+                            v = tuple(pool('i', ci)[off:off + cnt])
+                        elif sk == 's':
+                            v = raw[off:off + cnt].decode('utf-8', 'replace')
+                        else:
+                            v = None
+                        a = (n0, n1, sk, k[1], v)
+                    elif op in INTS:
+                        a = (n0, n1, n2, n3)[:INTS[op]]
+                    elif op == 10 or op == 20 or op == 49:
+                        a = (n0, raw[off:off + cnt])
+                    elif op in STR:
+                        a = (n0, n1, raw[off:off + cnt].decode('utf-8', 'replace'))
+                    elif op == 66:
+                        IN, FL = pool('i', ci), pool('f', ci)
+                        a = (list(IN[off:off + 12]), list(IN[off + 12:off + 12 + cnt]), list(FL[n0:n0 + cnt]))
+                    else:
+                        raise _Redo()
+                    if keys and op in TAGOPS and not fl & 19:
+                        evs.append((op, a))
+                items.append((1, cc, op, a))
+            if keys and evs:
+                bf, af = tagev(tag, evs)
+            else:
+                bf, af = (), ()
+            for cc in bf:
+                try:
+                    op, a = parse(cc)
+                except Exception:
+                    op, a = cc[0], None
+                yield (1, cc, op, a)
+            yield from items
+            for cc in af:
+                try:
+                    op, a = parse(cc)
+                except Exception:
+                    op, a = cc[0], None
+                yield (1, cc, op, a)
+    finally:
+        bn.xclose(X)
+
+
+def xread(src, size, ms, until, endms, keys, cancel, prog, native=True):
+    t0 = monotonic()
+    bn = nat() if native else None
+    how = 'native C' if bn is not None else 'python'
+    g = xnative(src, size, cancel, prog, keys, bn) if how == 'native C' else xpy(src, size, cancel, prog, keys)
+    its = []
+    tl = []
+    t = 0
+    seen = 0
+    try:
+        hdrb = next(g)[1]
+        for it in g:
+            if it[0] == 1:
+                _, cc, op, a = it
+                if until is not None and a is not None and op in (2, 3) and a[0] == until[0]:
+                    if op == 2:
+                        seen += 1
+                    elif seen == until[1]:
+                        break
+                its.append((1, cc, op, a, t < ms))
+                tl.append(t)
+                if op in (0, 65):
+                    t += a[0] if op == 0 else a[1]
+                    if endms is not None and t >= endms:
+                        break
+            else:
+                its.append((2, it[1], it[2], None, t < ms))
+                tl.append(t)
+    except _Redo:
+        g.close()
+        note('export read: native could not handle this replay, using python')
+        return xread(src, size, ms, until, endms, keys, cancel, prog, False)
+    finally:
+        g.close()
+    note(f'export read with {how} in {int((monotonic() - t0) * 1000)}ms ({len(its)} commands)')
+    return hdrb, its, tl, t
+
+
+def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=None, sid=None, keys=True, only=None, prog=None):
+    hdrb, its, tl, t = xread(src, size, ms, until, endms, keys, cancel, prog)
     its, tl = solo(its, tl, sid, only)
     cut = next((i for i, x in enumerate(its) if not x[4]), len(its))
     cur = {}
@@ -1961,7 +2668,7 @@ def xport(src, out, ms, size=None, cancel=None, until=None, endms=None, plan=Non
                 base.append(rc)
         elif op in KEEP:
             base.append(rc)
-    o = bytearray(d[:p])
+    o = bytearray(hdrb)
 
     def put(cs):
         w = bytearray(b'\x01')
@@ -4424,7 +5131,7 @@ class Trim(Widget):
 
 
 BH = 36
-WW, HH = 560, 577 + BH
+WW, HH = 560, 577 + BH + 52
 VX, VY, VW, VH = 16, 90, 528, 297 + BH
 SY = VY + BH
 
@@ -4736,6 +5443,7 @@ class St:
     cache = {}
     ev = None
     astep = None
+    engp = None
     size = 0
     paused = False
     cc = True
@@ -4847,7 +5555,7 @@ def shut(*_):
     St.cache = {}
     St.acts = []
     St.strip = []
-    St.btn = St.astep = None
+    St.btn = St.astep = St.engp = None
     St.stopic = []
     St.tops = []
     St.subw = []
@@ -5628,6 +6336,56 @@ def watch(name):
         fail(f'Could not open Watch: {type(e).__name__}')
 
 
+ENGINES = ['Python', 'Native C (faster)']
+
+
+def openrepo():
+    try:
+        bui.open_url(REPO_URL)
+    except Exception:
+        exception('open repo')
+        screenmessage(REPO_URL, color=(1, 0.3, 0.3))
+
+
+def alert(msg):
+    try:
+        if msg == NOLIB_MSG:
+            Dialog(title='Native C', text=msg + '\nBuild it or get a prebuilt one from the repo.', alab='Open Repo',
+                   acall=openrepo, clab='Close', size=(400, 180), keep=False, tscale=0.7, zoom=St.zoom)
+        else:
+            Dialog(title='Native C', text=msg, alab='OK', clab=None, size=(400, 180), keep=False,
+                   tscale=0.7, zoom=St.zoom)
+    except Exception:
+        exception('alert')
+        screenmessage(msg, color=(1, 0.3, 0.3))
+
+
+def engreset():
+    p = St.engp
+    if p is not None and p.root.exists():
+        p.set(ENGINES, 0)
+
+
+def engflip(idx, _):
+    global NATIVE_ON
+    if St.root is None or not St.root.exists():
+        return
+    want = idx == 1
+    if want == NATIVE_ON:
+        return
+    if want:
+        why = engload()
+        if why is not None:
+            NATIVE_ON = False
+            natsave(False)
+            apptimer(0.05, engreset)
+            alert(why)
+            return
+    NATIVE_ON = want
+    natsave(want)
+    reload(St.path)
+
+
 def pickrep(win, name):
     try:
         from bauiv1lib.watch import WatchWindow
@@ -5677,9 +6435,18 @@ def tv(dlg):
 
 
 def opn(*_):
+    global NATIVE_ON
     try:
         shut()
         hook()
+        pend = None
+        NATIVE_ON = False
+        if natload():
+            pend = engload()
+            if pend is None:
+                NATIVE_ON = True
+            else:
+                natsave(False)
         St.token += 1
         vw, vh = get_virtual_screen_size()
         St.zoom = max(0.4, min(1.6, vw * 0.92 / WW, vh * 0.9 / HH))
@@ -5717,6 +6484,12 @@ def opn(*_):
         St.astep = ActPicker(dlg.root, ['Reading ...'], ya - 8,
                              position=(170, ya), size=(WW - 186, 44), on_value_change=pickact)
         dlg.kids.append(St.astep)
+        yb = ya - 52
+        dlg.ftxt(position=(16, yb + 22), size=(0, 0), text='Engine', h_align='left',
+                 v_align='center', maxwidth=150, scale=0.9, color=ink)
+        St.engp = ActPicker(dlg.root, ENGINES, yb - 8, selected_index=1 if NATIVE_ON else 0,
+                            position=(170, yb), size=(WW - 186, 44), on_value_change=engflip)
+        dlg.kids.append(St.engp)
         tv(dlg)
         St.sid = f'{SKEY}|{tyid()}'
         app.ui_v1.viewers.add(St.sid, Strip())
@@ -5762,6 +6535,8 @@ def opn(*_):
         St.prog = [0.0, 0, 0, '']
         ctl()
         readrep()
+        if pend is not None:
+            alert(pend)
     except Exception:
         exception('x')
         screenmessage('Flashback failed (see log)', color=(1, 0.3, 0.3))
@@ -5870,7 +6645,7 @@ def fin(tok, res):
     else:
         St.astep.set(['Current - ' + clk(clip.ms)], 0)
     St.cache[ci] = clip
-    useclip(clip, 'of replay found')
+    useclip(clip, f'of replay found with {clip.how} in {int(clip.rt * 1000)}ms')
 
 
 def lab(a, i):
@@ -5899,7 +6674,7 @@ def pickact(idx, _):
     c = St.cache.get(idx)
     if c is not None:
         St.scant = None
-        useclip(c, 'in this activity')
+        useclip(c, f'in this activity, read with {c.how}')
         return
     St.clip = None
     St.ta = St.tb = 0.0
@@ -5941,7 +6716,7 @@ def afin(tok, idx, res):
     if not ok:
         say('Nothing to show in this activity.')
         return
-    useclip(res[1], 'in this activity')
+    useclip(res[1], f'in this activity, read with {res[1].how} in {int(res[1].rt * 1000)}ms')
 
 
 def show(clip, tok):

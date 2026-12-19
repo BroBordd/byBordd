@@ -96,7 +96,7 @@
         "mod_filename_base": "fileman"
     },
     {
-        "mod_name": "Flashback v1.1.0 - Clip That!",
+        "mod_name": "Flashback v1.2.0 - Clip That!",
         "mod_fancy_name": "N/A",
         "mod_version": "N/A",
         "mod_description": "Adds a Flashback button to the pause menu for viewing, trimming and exporting\nclips from your replays.\n\nFeatures:\n- Supposedly friendly interface, making use of bauiv1x.\n- Works on any saved replay, with __lastReplay.brp as default for live clips.\n- Supports 1.8 modern replays, and 1.7 legacy ones aswell.\n- Has a live preview before exporting\n- Clip any part range timestamp, to be exported as a new brp.\n- Preview has tap and swipe camera controls, and chat captions.\n- Exported clips can have chat built-in optionally.\n- Optional spaz key input and analog info, exported as well.\n- Uses latest fastest pybrp release, with caching and threads.",
@@ -120,9 +120,9 @@
         "mod_filename_base": "movi"
     },
     {
-        "mod_name": "PlugTools",
-        "mod_fancy_name": "Live Plugin Action",
-        "mod_version": "1.5.2",
+        "mod_name": "PlugTools v1.5.2 - Live Plugin Action",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
         "mod_description": "Beta. Feedback is appreciated.\nAdds a dev console tab for plugin management.\n\nFeatures vary between:\n- Dynamic Control: Enables immediate loading and reloading of plugins.\n- Real-time Monitoring: Reports status of plugin files (new, modified, deleted).\n- Plugin Overview: Displays operational state (enabled/disabled) and integrity (original/modified).\n- Plugin Data: Provides file path, size, timestamps, and code structure analysis.\n- Navigation: Offers controls to browse the plugin list.\n- Logging: Has a built-in log display with proper indentation.",
         "api_version": 9,
         "mod_filename_base": "plugtools"
