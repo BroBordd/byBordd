@@ -47,7 +47,7 @@ from _babase import get_asset_package_bucket_paths
 import bauiv1 as bui
 from threading import Event, Lock, Thread
 from time import monotonic, strftime
-from struct import error as struct_error, pack as spack, unpack_from
+from struct import Struct, error as struct_error, pack as spack, unpack_from
 from random import random
 from os.path import basename, exists, getmtime, getsize, isfile, join
 from os import listdir, remove
@@ -603,6 +603,74 @@ def tree():
 L, R = tree()
 
 
+DEC_W = 12
+DEC_WIN = 32
+_DT = []
+
+
+def _dtables():
+    lb = 13
+    lut = [0] * (1 << lb)
+
+    def dfs(n, code, depth):
+        if L[n] == -1 and R[n] == -1:
+            if 1 <= depth <= lb - 1:
+                for f in range(1 << (lb - 1 - depth)):
+                    lut[(1 | (code << 1)) | (f << (depth + 1))] = ((depth + 1) << 8) | n
+            return
+        if depth >= lb - 1:
+            return
+        dfs(L[n], code, depth + 1)
+        dfs(R[n], code | (1 << depth), depth + 1)
+
+    dfs(510, 0, 0)
+    for i in range(0, 1 << lb, 2):
+        lut[i] = (9 << 8) | ((i >> 1) & 255)
+    w = DEC_W
+    mask = (1 << lb) - 1
+    mt = []
+    for x in range(1 << w):
+        used = 0
+        ch = []
+        while True:
+            e = lut[(x >> used) & mask]
+            ln = e >> 8
+            if not ln or used + ln > w:
+                break
+            ch.append(e & 255)
+            used += ln
+        mt.append((used, bytes(ch)))
+    _DT.append(mt)
+    return mt
+
+
+def _dsym(p, t, nb):
+    fl = (p[t >> 3] >> (t & 7)) & 1
+    t += 1
+    if fl:
+        n = 510
+        while True:
+            if not (p[t >> 3] >> (t & 7)) & 1:
+                if L[n] == -1:
+                    break
+                n = L[n]
+            else:
+                if R[n] == -1:
+                    break
+                n = R[n]
+            t += 1
+            if L[n] == -1 and R[n] == -1:
+                break
+            if t > nb:
+                raise ValueError('huffman bit overrun')
+        return n, t
+    lo = t & 7
+    b = p[t >> 3]
+    if lo:
+        b = (b >> lo) | (p[(t >> 3) + 1] << (8 - lo))
+    return b & 255, t + 8
+
+
 def decode(s):
     if not s:
         return b''
@@ -611,43 +679,75 @@ def decode(s):
     nb = (len(s) - 1) * 8 - (s[0] & 0x0F)
     if nb < 0:
         raise ValueError('invalid huffman data')
+    mt = _DT[0] if _DT else _dtables()
     p = s[1:] + b'\0\0'
-    o = bytearray()
+    w = DEC_W
+    mask = (1 << w) - 1
+    win = DEC_WIN
+    lim = win * 8 - 7 - w
+    fb = int.from_bytes
+    out = []
+    ap = out.append
     t = 0
+    stop = nb - w
     try:
-        while t < nb:
-            fl = (p[t >> 3] >> (t & 7)) & 1
-            t += 1
-            if fl:
-                n = 510
-                while True:
-                    if not (p[t >> 3] >> (t & 7)) & 1:
-                        if L[n] == -1:
-                            break
-                        n = L[n]
-                    else:
-                        if R[n] == -1:
-                            break
-                        n = R[n]
-                    t += 1
-                    if L[n] == -1 and R[n] == -1:
-                        break
-                    if t > nb:
-                        raise ValueError('huffman bit overrun')
-                o.append(n)
+        while t <= stop:
+            B = t >> 3
+            x = fb(p[B:B + win], 'little') >> (t & 7)
+            cap = stop - t
+            if cap > lim:
+                cap = lim
+            used = 0
+            while used <= cap:
+                n, ch = mt[x & mask]
+                if not n:
+                    break
+                ap(ch)
+                x >>= n
+                used += n
             else:
-                lo = t & 7
-                b = p[t >> 3]
-                if lo:
-                    b = (b >> lo) | (p[(t >> 3) + 1] << (8 - lo))
-                o.append(b & 255)
-                t += 8
+                t += used
+                continue
+            t += used
+            b, t = _dsym(p, t, nb)
+            ap(_B1[b] if b < 128 else bytes((b,)))
+        o = bytearray(b''.join(out))
+        while t < nb:
+            b, t = _dsym(p, t, nb)
+            o.append(b)
     except IndexError as e:
         raise ValueError('truncated huffman data') from e
     return bytes(o)
 
 
+DC_MAX = 64 << 20
+_DC = {}
+_DCN = [0]
+
+
+def decode_c(s):
+    if not s or not s[0] >> 7:
+        return bytes(s)
+    try:
+        r = _DC.get(s)
+    except TypeError:
+        return decode(s)
+    if r is None:
+        r = decode(s)
+        if _DCN[0] > DC_MAX:
+            _DC.clear()
+            _DCN[0] = 0
+        _DC[s] = r
+        _DCN[0] += len(r) + len(s)
+    return r
+
+
+_B1 = [bytes((i,)) for i in range(128)]
+
+
 def varint(v):
+    if v < 0x80:
+        return _B1[v]
     o = bytearray()
     while v >= 0x80:
         o.append((v & 0x7F) | 0x80)
@@ -657,7 +757,12 @@ def varint(v):
 
 
 def unvarint(b, p):
-    v = sh = 0
+    x = b[p]
+    if x < 0x80:
+        return x, p + 1
+    v = x & 0x7F
+    sh = 7
+    p += 1
     while True:
         x = b[p]
         p += 1
@@ -668,10 +773,18 @@ def unvarint(b, p):
 
 
 def zz(v):
-    return varint(((v << 1) ^ (v >> 31)) & 0xFFFFFFFF)
+    u = ((v << 1) ^ (v >> 31)) & 0xFFFFFFFF
+    if u < 0x80:
+        return _B1[u]
+    if u < 0x4000:
+        return bytes(((u & 0x7F) | 0x80, u >> 7))
+    return varint(u)
 
 
 def unzz(b, p):
+    x = b[p]
+    if x < 0x80:
+        return (x >> 1) ^ -(x & 1), p + 1
     v, p = unvarint(b, p)
     return (v >> 1) ^ -(v & 1), p
 
@@ -703,23 +816,43 @@ def records(d, p, mark=None):
         if l == 254:
             if q + 2 > n:
                 return
-            l = unpack_from('<H', d, q)[0]
+            l = d[q] | (d[q + 1] << 8)
             q += 2
         elif l == 255:
             if q + 4 > n:
                 return
             l = unpack_from('<I', d, q)[0]
             q += 4
-        if q + l > n:
+        e = q + l
+        if e > n:
             return
         if mark is not None:
-            mark[0] = q + l
-        yield d[q: q + l]
-        p = q + l
+            mark[0] = e
+        yield d[q:e]
+        p = e
 
 
 def nrec(d, p):
-    return sum(1 for _ in records(d, p))
+    n = len(d)
+    c = 0
+    while p < n:
+        l = d[p]
+        q = p + 1
+        if l == 254:
+            if q + 2 > n:
+                break
+            l = d[q] | (d[q + 1] << 8)
+            q += 2
+        elif l == 255:
+            if q + 4 > n:
+                break
+            l = unpack_from('<I', d, q)[0]
+            q += 4
+        p = q + l
+        if p > n:
+            break
+        c += 1
+    return c
 
 
 def step(prog, frac, done, total, stage):
@@ -729,19 +862,157 @@ def step(prog, frac, done, total, stage):
     prog[0] = frac
 
 
-def cmds(raw):
-    o = 1
+def cmdl(raw):
+    if type(raw) is not bytes:
+        raw = bytes(raw)
     n = len(raw)
+    o = 1
+    out = []
+    ap = out.append
     while o < n:
-        sz, o = unvarint(raw, o)
+        sz = raw[o]
+        if sz < 0x80:
+            o += 1
+        else:
+            sz, o = unvarint(raw, o)
         if sz == 0 or o + sz > n:
-            return
-        yield bytes(raw[o: o + sz])
+            break
+        ap(raw[o: o + sz])
         o += sz
+    return out
+
+
+def cmds(raw):
+    yield from cmdl(raw)
 
 
 LEG_MIN, LEG_MAX = 24, 37
 LOUT = 56
+
+def _lt_s(m, q, e):
+    if q + 4 > e:
+        raise ValueError('truncated legacy command')
+    k = unpack_from('<i', m, q)[0]
+    q += 4
+    if k < 0 or q + k > e:
+        raise ValueError('truncated legacy command')
+    if q + k != e:
+        raise ValueError('legacy command: trailing bytes')
+    return zz(k) + m[q:q + k]
+
+
+def _lt_B(m, q, e, last):
+    if last < 0 or q + last > e:
+        raise ValueError('truncated legacy command')
+    if q + last != e:
+        raise ValueError('legacy command: trailing bytes')
+    return m[q:q + last]
+
+
+def _lt_F(m, q, e, last):
+    k = 4 * last
+    if k < 0 or q + k > e:
+        raise ValueError('truncated legacy command')
+    if q + k != e:
+        raise ValueError('legacy command: trailing bytes')
+    return m[q:q + k]
+
+
+def _lt_I(m, q, e, last):
+    k = 4 * last
+    if k < 0 or q + k > e:
+        raise ValueError('truncated legacy command')
+    if q + k != e:
+        raise ValueError('legacy command: trailing bytes')
+    return b''.join([zz(v) for v in unpack_from('<%di' % last, m, q)])
+
+
+def _lt_gen(tail, m, q, e, last):
+    o = bytearray()
+    for t in tail:
+        if t == 'i':
+            if q + 4 > e:
+                raise ValueError('truncated legacy command')
+            last = unpack_from('<i', m, q)[0]
+            q += 4
+            o += zz(last)
+        elif t == 'f':
+            if q + 4 > e:
+                raise ValueError('truncated legacy command')
+            o += m[q:q + 4]
+            q += 4
+        elif t == 's':
+            if q + 4 > e:
+                raise ValueError('truncated legacy command')
+            k = unpack_from('<i', m, q)[0]
+            q += 4
+            if k < 0 or q + k > e:
+                raise ValueError('truncated legacy command')
+            o += zz(k) + m[q:q + k]
+            q += k
+        elif t == 'B':
+            if last < 0 or q + last > e:
+                raise ValueError('truncated legacy command')
+            o += m[q:q + last]
+            q += last
+        elif t == 'F':
+            if last < 0 or q + 4 * last > e:
+                raise ValueError('truncated legacy command')
+            o += m[q:q + 4 * last]
+            q += 4 * last
+        elif t == 'I':
+            if last < 0 or q + 4 * last > e:
+                raise ValueError('truncated legacy command')
+            for k in range(last):
+                o += zz(unpack_from('<i', m, q + 4 * k)[0])
+            q += 4 * last
+    if q != e:
+        raise ValueError('legacy command: trailing bytes')
+    return bytes(o)
+
+
+ONE3 = spack('<fff', 1.0, 1.0, 1.0)
+
+
+def _mk_lcmd(op, lay):
+    k = 0
+    while k < len(lay) and lay[k] in 'if':
+        k += 1
+    pre, tail = lay[:k], lay[k:]
+    last_i = max(pre.rfind('i'), -1)
+    names = ['a%d' % i for i in range(len(pre))]
+    size = 4 * len(pre)
+    src = ['def f(m, p, n):']
+    if not tail:
+        src.append('    if n != %d:' % (1 + size))
+        src.append("        raise ValueError('bad legacy command')")
+    else:
+        src.append('    if n < %d:' % (1 + size))
+        src.append("        raise ValueError('truncated legacy command')")
+    if pre:
+        fmt = '<' + ''.join('i' if ch == 'i' else '4s' for ch in pre)
+        src.append('    %s = unpack_from(%r, m, p + 1)' % (', '.join(names) + (',' if len(names) == 1 else ''), fmt))
+    parts = ['OPB']
+    for ch, nm in zip(pre, names):
+        parts.append('zz(%s)' % nm if ch == 'i' else nm)
+    if tail:
+        last = names[last_i] if last_i >= 0 else '0'
+        q = 'p + %d' % (1 + size)
+        e = 'p + n'
+        if tail == 's':
+            parts.append('_lt_s(m, %s, %s)' % (q, e))
+        elif tail in ('B', 'F', 'I'):
+            parts.append('_lt_%s(m, %s, %s, %s)' % (tail, q, e, last))
+        else:
+            parts.append('_lt_gen(%r, m, %s, %s, %s)' % (tail, q, e, last))
+    if op == 51:
+        parts.append('ONE3')
+    src.append('    return ' + ' + '.join(parts))
+    ns = {'unpack_from': unpack_from, 'zz': zz, 'OPB': bytes([op]), 'ONE3': ONE3,
+          '_lt_s': _lt_s, '_lt_B': _lt_B, '_lt_F': _lt_F, '_lt_I': _lt_I, '_lt_gen': _lt_gen}
+    exec('\n'.join(src), ns)
+    return ns['f']
+
 
 LLAY = {
     0: 'i', 1: 'i', 2: 'ii', 3: 'i', 4: 'iii', 5: 'i', 6: 'i', 7: 'i',
@@ -754,57 +1025,19 @@ LLAY = {
     47: 'iiii' + 'f' * 8, 48: '', 50: 'sfff', 51: 'iis' + 'f' * 9,
     54: 'f',
 }
+LCMD = {op: _mk_lcmd(op, lay) for op, lay in LLAY.items()}
 
 
-def lcmd(c):
-    op = c[0]
-    lay = LLAY.get(op)
-    if lay is None:
+def lcmd(m, p, n):
+    op = m[p]
+    f = LCMD.get(op)
+    if f is None:
         raise ValueError(f'unsupported legacy command {op}')
-    o = bytearray([op])
-    p = 1
-    n = len(c)
-    last = 0
+    return f(m, p, n)
 
-    def need(k):
-        if k < 0 or p + k > n:
-            raise ValueError('truncated legacy command')
 
-    for t in lay:
-        if t == 'i':
-            need(4)
-            last = unpack_from('<i', c, p)[0]
-            p += 4
-            o += zz(last)
-        elif t == 'f':
-            need(4)
-            o += c[p:p + 4]
-            p += 4
-        elif t == 's':
-            need(4)
-            k = unpack_from('<i', c, p)[0]
-            p += 4
-            need(k)
-            o += zz(k) + c[p:p + k]
-            p += k
-        elif t == 'B':
-            need(last)
-            o += c[p:p + last]
-            p += last
-        elif t == 'F':
-            need(4 * last)
-            o += c[p:p + 4 * last]
-            p += 4 * last
-        elif t == 'I':
-            need(4 * last)
-            for q in range(last):
-                o += zz(unpack_from('<i', c, p + 4 * q)[0])
-            p += 4 * last
-    if p != n:
-        raise ValueError(f'legacy command {op}: {n - p} trailing bytes')
-    if op == 51:
-        o += spack('<fff', 1.0, 1.0, 1.0)
-    return bytes(o)
+_QS = Struct('>4e')
+_BS = Struct('<B3f')
 
 
 def lquat(q):
@@ -826,24 +1059,36 @@ def lquat(q):
 
 
 def lbody(b, p):
-    fl = b[p]
-    p += 1
-    pos = unpack_from('<3f', b, p)
-    p += 12
-    q = [unpack_from('>e', b, p + 2 * i)[0] for i in range(4)]
+    fl, x, y, z = _BS.unpack_from(b, p)
+    p += 13
+    q = _QS.unpack_from(b, p)
     p += 8
-    o = bytearray([fl & 0x7F])
-    for v in pos:
-        mm = max(-0x800000, min(0x7FFFFF, int(floor(v * 1000.0 + 0.5))))
-        o += spack('<I', mm & 0xFFFFFF)[:3]
-    o += spack('<I', lquat(q))
-    for i in range(3):
-        if fl & (1 << i):
-            o += bytes((b[p + 1], b[p]))
-            p += 2
-        if fl & (1 << (3 + i)):
-            o += bytes((b[p + 1], b[p]))
-            p += 2
+    x = floor(x * 1000.0 + 0.5)
+    y = floor(y * 1000.0 + 0.5)
+    z = floor(z * 1000.0 + 0.5)
+    if x > 0x7FFFFF:
+        x = 0x7FFFFF
+    elif x < -0x800000:
+        x = -0x800000
+    if y > 0x7FFFFF:
+        y = 0x7FFFFF
+    elif y < -0x800000:
+        y = -0x800000
+    if z > 0x7FFFFF:
+        z = 0x7FFFFF
+    elif z < -0x800000:
+        z = -0x800000
+    o = bytearray((fl & 0x7F,))
+    o += ((x & 0xFFFFFF) | ((y & 0xFFFFFF) << 24) | ((z & 0xFFFFFF) << 48)).to_bytes(9, 'little')
+    o += lquat(q).to_bytes(4, 'little')
+    if fl & 0x3F:
+        for i in range(3):
+            if fl & (1 << i):
+                o += bytes((b[p + 1], b[p]))
+                p += 2
+            if fl & (1 << (3 + i)):
+                o += bytes((b[p + 1], b[p]))
+                p += 2
     return bytes(o), p
 
 
@@ -884,21 +1129,28 @@ def lcorr(m):
 def lmsg(m):
     if not m:
         return m
-    if m[0] == 1:
-        o = bytearray([1])
+    c0 = m[0]
+    if c0 == 1:
+        parts = [b'\x01']
+        ap = parts.append
         p = 1
-        while p < len(m):
-            if p + 2 > len(m):
+        L_ = len(m)
+        while p < L_:
+            if p + 2 > L_:
                 raise ValueError('bad legacy message')
-            n = unpack_from('<H', m, p)[0]
+            n = m[p] | (m[p + 1] << 8)
             p += 2
-            if p + n > len(m):
+            if p + n > L_:
                 raise ValueError('bad legacy message')
-            c = lcmd(m[p:p + n])
-            o += varint(len(c)) + c
+            if not n:
+                raise IndexError('empty legacy command')
+            c = lcmd(m, p, n)
+            k = len(c)
+            ap(_B1[k] if k < 128 else varint(k))
+            ap(c)
             p += n
-        return bytes(o)
-    if m[0] == 2:
+        return b''.join(parts)
+    if c0 == 2:
         return lcorr(m)
     return bytes(m)
 
@@ -1048,29 +1300,62 @@ INTS = {
 }
 
 
+_PC = {}
+
+
 def parse(c):
     op = c[0]
-    r = Cur(c, 1)
     k = ATTR.get(op)
     if k:
-        node = r.i()
-        at = r.i()
+        r = _PC.get(c)
+        if r is not None:
+            return r
+        node, p = unzz(c, 1)
+        at, p = unzz(c, p)
         shape, ref = k
         if shape == 'f':
-            v = r.f()
+            v = unpack_from('<f', c, p)[0]
         elif shape == 'i':
-            v = r.i()
+            v = unzz(c, p)[0]
         elif shape == 'fs':
-            v = r.fs(r.i())
-        elif shape in ('is', 'ids'):
-            v = tuple(r.i() for _ in range(r.i()))
+            n, p = unzz(c, p)
+            v = unpack_from(f'<{n}f', c, p)
+        elif shape == 'null':
+            v = None
         elif shape == 's':
+            r = Cur(c, p)
             v = r.s()
         else:
-            v = None
-        return op, (node, at, shape, ref, v)
-    if op in INTS:
-        return op, tuple(r.i() for _ in range(INTS[op]))
+            n, p = unzz(c, p)
+            lst = []
+            for _ in range(n):
+                x, p = unzz(c, p)
+                lst.append(x)
+            v = tuple(lst)
+        r = (op, (node, at, shape, ref, v))
+        if len(_PC) > 150000:
+            _PC.clear()
+        _PC[c] = r
+        return r
+    k = INTS.get(op)
+    if k:
+        r = _PC.get(c)
+        if r is not None:
+            return r
+        a, p = unzz(c, 1)
+        if k == 1:
+            r = (op, (a,))
+        else:
+            lst = [a]
+            for _ in range(k - 1):
+                a, p = unzz(c, p)
+                lst.append(a)
+            r = (op, tuple(lst))
+        if len(_PC) > 150000:
+            _PC.clear()
+        _PC[c] = r
+        return r
+    r = Cur(c, 1)
     if op == 49:
         if len(c) < 2:
             raise ValueError('short correction')
@@ -1531,6 +1816,8 @@ def scan(d, S, prog=None, ev=None):
     co, ck = S['co'], S['ct']
     cut = False
     num = nrec(d, prev) if prog is not None else 0
+    sres = S['sres']
+    scanops = SCANOPS
     for idx, s in enumerate(() if S['dead'] else records(d, prev, mark), 1):
         if ev is not None and ev.is_set():
             cut = True
@@ -1543,54 +1830,73 @@ def scan(d, S, prog=None, ev=None):
         if prog is not None:
             step(prog, 0.9 * mark[0] / total, idx, num, 'Scanning replay')
         try:
-            raw = decode(s)
+            raw = decode_c(s)
         except ValueError:
             S['dead'] = True
             break
         if not raw or raw[0] != 1:
             continue
-        for c in cmds(raw):
-            o = c[0]
-            if o not in (0, 1, 2, 3, 6, 65, 67) and o not in RADD and o not in RREM:
-                continue
-            try:
-                r = Cur(c, 1)
-                if o in RADD:
-                    if r.i() == S['ss']:
-                        S['sres'][(RADD[o], r.i())] = bytes(c)
-                elif o in RREM:
-                    S['sres'].pop((RREM[o], r.i()), None)
-                elif o == 0:
-                    t += r.i()
-                elif o in (1, 65, 67):
-                    pre = r.i() if o == 67 else 0
-                    t += pre
-                    e = live.get(r.i())
-                    if e is not None and not e[6]:
-                        e[2], e[6] = t, True
-                    if o != 1:
-                        t += r.i()
+        n = len(raw)
+        o = 1
+        while o < n:
+            sz = raw[o]
+            if sz < 0x80:
+                o += 1
+            else:
+                sz, o = unvarint(raw, o)
+            if sz == 0 or o + sz > n:
+                break
+            op = raw[o]
+            if op in scanops:
+                if op == 0 and sz >= 2 and raw[o + 1] < 0x80:
+                    x = raw[o + 1]
+                    t += (x >> 1) ^ -(x & 1)
                 else:
-                    sid = r.i()
-                    if o == 2:
-                        count[sid] += 1
-                        if S['ss'] is None:
-                            S['ss'] = sid
-                        lad = [sid, st, t, None, count[sid], False, False,
-                               tuple(S['sres'].values())]
-                        live[sid] = lad
-                        lives.append(lad)
-                    elif o == 3:
-                        e = live.pop(sid, None)
-                        if e is not None:
-                            e[3] = t
-                    else:
-                        e = live.get(sid)
-                        if e is not None:
-                            e[5] = True
-                            fg = e
-            except Exception:
-                continue
+                    c = raw[o: o + sz]
+                    try:
+                        if op in RADD:
+                            a, q = unzz(c, 1)
+                            if a == S['ss']:
+                                sres[(RADD[op], unzz(c, q)[0])] = c
+                        elif op in RREM:
+                            sres.pop((RREM[op], unzz(c, 1)[0]), None)
+                        elif op == 0:
+                            t += unzz(c, 1)[0]
+                        elif op == 1 or op == 65 or op == 67:
+                            q = 1
+                            if op == 67:
+                                pre, q = unzz(c, q)
+                            else:
+                                pre = 0
+                            t += pre
+                            sid, q = unzz(c, q)
+                            e = live.get(sid)
+                            if e is not None and not e[6]:
+                                e[2], e[6] = t, True
+                            if op != 1:
+                                t += unzz(c, q)[0]
+                        else:
+                            sid = unzz(c, 1)[0]
+                            if op == 2:
+                                count[sid] += 1
+                                if S['ss'] is None:
+                                    S['ss'] = sid
+                                lad = [sid, st, t, None, count[sid], False, False,
+                                       tuple(sres.values())]
+                                live[sid] = lad
+                                lives.append(lad)
+                            elif op == 3:
+                                e = live.pop(sid, None)
+                                if e is not None:
+                                    e[3] = t
+                            else:
+                                e = live.get(sid)
+                                if e is not None:
+                                    e[5] = True
+                                    fg = e
+                    except Exception:
+                        pass
+            o += sz
     if not ck or ck[-1] != t:
         co.append(prev)
         ck.append(t)
@@ -1735,34 +2041,40 @@ class Tagger:
             o += [tcmd(12, b - j) for j in range(5)]
         return o
 
-    def scan(s, raw):
+    def scan(s, raw, cl=None):
         bf = []
         af = []
-        for c in cmds(raw):
+        for c in (cmds(raw) if cl is None else cl):
             o = c[0]
+            if o not in TAGOPS:
+                continue
             try:
-                if o in (4, 68):
-                    r = Cur(c, 1)
-                    sc, ty, q = r.i(), r.i(), r.i()
+                if o == 4 or o == 68:
+                    sc, p = unzz(c, 1)
+                    ty, p = unzz(c, p)
+                    q = unzz(c, p)[0]
                     if ty == 18:
                         if o == 68:
                             af += s.build(sc, q)
                         else:
                             s.p[q] = sc
                 elif o == 5:
-                    q = Cur(c, 1).i()
+                    q = unzz(c, 1)[0]
                     if q in s.p:
                         af += s.build(s.p.pop(q), q)
                 elif o == 7:
-                    q = Cur(c, 1).i()
+                    q = unzz(c, 1)[0]
                     s.p.pop(q, None)
                     if q in s.x:
                         bf += s.remove(q)
                 elif o == 3:
-                    bf += s.drop(Cur(c, 1).i())
+                    bf += s.drop(unzz(c, 1)[0])
             except (IndexError, ValueError):
                 continue
         return bf, af
+
+
+TAGOPS = frozenset((3, 4, 5, 7, 68))
 
 
 def tcmd(c, *a):
@@ -1828,7 +2140,7 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
         if prog is not None:
             step(prog, base + (1.0 - base) * (mark[0] - start) / total, idx, num, 'Loading activity')
         try:
-            raw = decode(s)
+            raw = decode_c(s)
         except ValueError:
             ended = True
             break
@@ -1839,10 +2151,11 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
             continue
         if not raw or raw[0] != 1:
             continue
-        bf, af = tag.scan(raw)
+        cl = cmdl(raw)
+        bf, af = tag.scan(raw, cl)
         if skip is None:
             inj(cur, bf)
-        for c in cmds(raw):
+        for c in cl:
             if skip is not None:
                 if c[0] != 2 or sid_of(c) != skip:
                     continue
@@ -1851,11 +2164,11 @@ def ingest(d, P, prog=None, ev=None, base=0.0):
                 ended = True
                 break
             try:
-                cl = list(expand(c)) if c[0] in (67, 68) else [c]
+                ex = list(expand(c)) if c[0] in (67, 68) else (c,)
             except Exception:
                 bad += 1
                 continue
-            for cc in cl:
+            for cc in ex:
                 seen[cc[0]] += 1
                 try:
                     op, a = parse(cc)
@@ -2174,6 +2487,8 @@ KEEP = {2, 3, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 55, 56, 57, 58, 59, 6
 RADD = {8: 8, 61: 61, 69: 69, 11: 11, 56: 11, 13: 13, 57: 13, 15: 15,
         58: 15, 17: 17, 59: 17}
 RREM = {9: 8, 62: 61, 70: 69, 12: 11, 14: 13, 16: 15, 18: 17}
+
+SCANOPS = frozenset((0, 1, 2, 3, 6, 65, 67)) | frozenset(RADD) | frozenset(RREM)
 
 
 def refs(a):
