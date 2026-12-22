@@ -28901,6 +28901,12 @@ def patch():
 
 # ba_meta export babase.Plugin
 class byBordd(babase.Plugin):
+    def has_settings_ui(self):
+        return True
+
+    def show_settings_ui(self, source_widget):
+        open_window()
+
     def on_app_running(self):
         patch()
         babase.apptimer(2.0, open_window)
