@@ -416,6 +416,14 @@
         "mod_filename_base": "lottie"
     },
     {
+        "mod_name": "Minesquad",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
+        "mod_description": "Full screen flat grass land in a SceneViewer.\n\nLeft stick: walk. Swipe: look around. Arrow button: jump.\nMeshes, textures and sounds are written into the mods folder on first use.",
+        "api_version": 9,
+        "mod_filename_base": "minesquad"
+    },
+    {
         "mod_name": "Modcast",
         "mod_fancy_name": "Test it there",
         "mod_version": "1.0",
