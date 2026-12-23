@@ -384,6 +384,14 @@
         "mod_filename_base": "htw"
     },
     {
+        "mod_name": "kaboomcube (No Docstring)",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
+        "mod_description": "No docstring found.",
+        "api_version": 9,
+        "mod_filename_base": "kaboomcube"
+    },
+    {
         "mod_name": "Kang",
         "mod_fancy_name": "Simple roster grabber",
         "mod_version": "1.0",
