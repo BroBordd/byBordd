@@ -381,27 +381,46 @@ BLOCKS_SIDE = 16
 BLOCK = SIZE / BLOCKS_SIDE
 SUB = 8
 FPS = 60
-FRAMES = 120
-SPAN = 6
-REACH = SPAN * BLOCK
-AMP = 0.55
 DIP = 0.4
+STEP_WAVE, SMALL_WAVE, MEDIUM_WAVE, BIG_WAVE = range(4)
+KINDS = (
+    (2, 48, 0.17, 0.35, 9.0, 1.1, 2.0),
+    (3, 66, 0.28, 0.45, 7.5, 1.4, 1.4),
+    (4, 90, 0.42, 0.60, 6.0, 1.6, 1.0),
+    (6, 120, 0.60, 0.75, 5.0, 1.8, 0.7),
+)
+OPACITY = 0.65
+LAYERS = 3
+MAX_LIVE = 14
 
 
-def ripple_height(r: float, t: float) -> float:
-    life = FRAMES / FPS
-    if r >= REACH or t >= life:
-        return 0.0
-    edge = (1.0 - (r / REACH) ** 4) ** 2
-    front = 0.2 + 1.8 * t
-    ring = (math.exp(-((r - front) / 0.75) ** 2) * math.cos((r - front) * 5)
-            * math.exp(-0.7 * t))
-    core = -(math.exp(-(r / 0.5) ** 2) * math.cos(11 * t)
-             * math.exp(-3 * t))
+def _envelope(r: float, t: float, kind: int):
+    span, frames, amp, width, _k, speed, decay = KINDS[kind]
+    reach, life = span * BLOCK, frames / FPS
+    if r >= reach or t >= life:
+        return None
     rise = min(1.0, t / 0.12)
-    y = (AMP * edge * (ring * 1.2 + core) * rise * rise * (3 - 2 * rise)
-         * (1.0 - (t / life) ** 2))
+    scale = (amp * (1.0 - (r / reach) ** 4) ** 2 * rise * rise
+             * (3 - 2 * rise) * (1.0 - (t / life) ** 2))
+    front = 0.2 + speed * t
+    ring = math.exp(-((r - front) / width) ** 2 - decay * t)
+    core = math.exp(-(r / (width * 0.7)) ** 2 - 3 * t)
+    return scale, front, ring, core
+
+
+def ripple_height(r: float, t: float, kind: int = BIG_WAVE) -> float:
+    env = _envelope(r, t, kind)
+    if env is None:
+        return 0.0
+    scale, front, ring, core = env
+    y = scale * (ring * 1.2 * math.cos((r - front) * KINDS[kind][4])
+                 - core * math.cos(11 * t))
     return y if y >= 0.0 else DIP * math.tanh(y / DIP)
+
+
+def ripple_weight(r: float, t: float, kind: int) -> float:
+    env = _envelope(r, t, kind)
+    return 0.0 if env is None else env[0] * (env[2] + env[3])
 
 
 def _depth_color(u: float, v: float) -> tuple[int, int, int]:
@@ -420,12 +439,12 @@ def _tone(y: float, slope: float) -> int:
     return int(min(0.97, max(0.03, u)) * 65535)
 
 
-def _block_bob(cx: float, cz: float, t: float) -> bytes:
+def _block_bob(cx: float, cz: float, t: float, kind: int) -> bytes:
     step = BLOCK / SUB
     w = SUB + 1
     pad = w + 2
     hs = [ripple_height(math.hypot(cx - BLOCK / 2 + (i - 1) * step,
-                                   cz - BLOCK / 2 + (j - 1) * step), t)
+                                   cz - BLOCK / 2 + (j - 1) * step), t, kind)
           for j in range(pad) for i in range(pad)]
     verts, idx = bytearray(), []
     for j in range(w):
@@ -446,24 +465,27 @@ def _block_bob(cx: float, cz: float, t: float) -> bytes:
             + struct.pack(f'<{len(idx)}H', *idx))
 
 
-def _reached(b: int) -> bool:
-    return (b % SPAN) ** 2 + (b // SPAN) ** 2 < SPAN * SPAN
+def _reached(kind: int, b: int) -> bool:
+    span = KINDS[kind][0]
+    return (b % span) ** 2 + (b // span) ** 2 < span * span
 
 
 def bake_ripples() -> None:
     os.makedirs(_path('meshes'), exist_ok=True)
     _solid_textures('water_depth', _depth_color, 256, 16)
-    if not os.path.isfile(_path('meshes/wrip3_flat.bob')):
-        _write('meshes/wrip3_flat.bob', _block_bob(0, 0, FRAMES))
-    for f in range(FRAMES):
-        for b in range(SPAN * SPAN):
-            rel = f'meshes/wrip3_{f}_{b}.bob'
-            if _reached(b) and not os.path.isfile(_path(rel)):
-                _write(rel, _block_bob((b % SPAN + 0.5) * BLOCK,
-                                       (b // SPAN + 0.5) * BLOCK, f / FPS))
+    if not os.path.isfile(_path('meshes/wrip4_flat.bob')):
+        _write('meshes/wrip4_flat.bob', _block_bob(0, 0, 9.0, STEP_WAVE))
+    for kind, (span, frames, *_rest) in enumerate(KINDS):
+        for f in range(frames):
+            for b in range(span * span):
+                rel = f'meshes/wrip4_{kind}_{f}_{b}.bob'
+                if _reached(kind, b) and not os.path.isfile(_path(rel)):
+                    _write(rel, _block_bob((b % span + 0.5) * BLOCK,
+                                           (b // span + 0.5) * BLOCK,
+                                           f / FPS, kind))
 
 
-def quadrant(ox: float, oz: float) -> tuple[int, int]:
+def quadrant(ox: float, oz: float) -> tuple[int, int, int]:
     if ox > 0 and oz > 0:
         a, b, turns = ox, oz, 0
     elif ox > 0:
@@ -472,39 +494,36 @@ def quadrant(ox: float, oz: float) -> tuple[int, int]:
         a, b, turns = -ox, -oz, 2
     else:
         a, b, turns = oz, -ox, 3
-    return int(b) * SPAN + int(a), turns
+    return int(a), int(b), turns
 
 
 class RippleField:
-
     n, dx = BLOCKS_SIDE, BLOCK
 
     def __init__(self, depth: float):
         self.rest = depth
         self.live: list[dict] = []
-        self.pending: list[tuple[int, int]] = []
+        self.pending: list[tuple[int, int, int]] = []
 
-    def point(self, gx: float, gz: float) -> int:
-        return 0
-
-    def move(self, a: int, b: int, amount: float) -> None:
-        pass
+    def drop(self, gx: float, gz: float, kind: int) -> None:
+        self.pending.append((int(gx + 0.5), int(gz + 0.5), kind))
 
     def crater(self, gx: float, gz: float, amount: float = 0.0,
                radius: float = 0.0) -> None:
-        self.pending.append((int(gx + 0.5), int(gz + 0.5)))
+        self.drop(gx, gz, BIG_WAVE)
 
     def height(self, gx: float, gz: float) -> float:
         now = bs.time()
-        return self.rest + sum(
+        total = sum(
             ripple_height(math.hypot(gx - r['x'], gz - r['z']) * BLOCK,
-                          now - r['start']) for r in self.live)
+                          now - r['start'], r['kind'])
+            for r in self.live if r['kind'] != STEP_WAVE)
+        return self.rest + max(-DIP, min(0.7, total))
 
 
 class RippleWater(Water):
-
     def __init__(self, activity: bs.Activity, depth: float):
-        game_map = activity.map
+        game_map = activity.map  # type: ignore[attr-defined]
         if isinstance(game_map, WaterMap):
             self.floor, cx, cz = 0.0, 0.0, 0.0
         else:
@@ -516,49 +535,175 @@ class RippleWater(Water):
         self.n, self.tile, self.hz = BLOCKS_SIDE, BLOCK, FPS
         self.sim = RippleField(depth)
         self.seen, self.blasts = {}, set()
+        self.fall: dict[bs.Node, float] = {}
+        self.travel: dict[bs.Node, tuple[float, float]] = {}
         self.cooldown, self.cost, self.frame = 0.0, 0.0, 0
         bake_ripples()
-        self.flat = bs.getmesh('wrip3_flat')
-        self.frames = [[bs.getmesh(f'wrip3_{f}_{b}') if _reached(b)
-                        else self.flat for b in range(SPAN * SPAN)]
-                       for f in range(FRAMES)]
+        self.flat = bs.getmesh('wrip4_flat')
+        self.frames = [
+            [[bs.getmesh(f'wrip4_{kind}_{f}_{b}') if _reached(kind, b)
+              else self.flat for b in range(span * span)]
+             for f in range(frames)]
+            for kind, (span, frames, *_rest) in enumerate(KINDS)]
+        self.weights = [
+            [[ripple_weight(math.hypot(b % span + 0.5, b // span + 0.5)
+                            * BLOCK, f / FPS, kind)
+              for b in range(span * span)] for f in range(frames)]
+            for kind, (span, frames, *_rest) in enumerate(KINDS)]
         self.sound = bs.getsound('water_splash')
-        texture = bs.gettexture('water_depth')
+        self.texture = bs.gettexture('water_depth')
         n = BLOCKS_SIDE
-        self.nodes = [bs.newnode('terrain', attrs={
-            'color_texture': texture, 'mesh': self.flat,
-            'position': (self.x0 + (i % n + 0.5) * BLOCK, self.floor + depth,
-                         self.z0 + (i // n + 0.5) * BLOCK),
-            'opacity': 0.65, 'lighting': True, 'color': (1.0, 1.0, 1.0),
-            'reflection': 'soft', 'reflection_scale': (0.12, 0.16, 0.22),
-            'affect_bg_dynamics': False,
-        }) for i in range(n * n)]
+        self.spots = [(self.x0 + (i % n + 0.5) * BLOCK, self.floor + depth,
+                       self.z0 + (i // n + 0.5) * BLOCK) for i in range(n * n)]
+        self.layers = [[self._layer(k)] for k in range(n * n)]
+        self.nodes = [layers[0][0] for layers in self.layers]
+        self.dirty: set[int] = set()
         self.timer = bs.Timer(1.0 / FPS, self.tick, repeat=True)
 
-    def _blocks(self, ripple: dict):
-        n = BLOCKS_SIDE
-        x, z = ripple['x'], ripple['z']
-        for j in range(max(0, z - SPAN), min(n, z + SPAN)):
-            for i in range(max(0, x - SPAN), min(n, x + SPAN)):
-                yield j * n + i, i - x + 0.5, j - z + 0.5
+    def _layer(self, k: int) -> list:
+        node = bs.newnode('terrain', attrs={
+            'color_texture': self.texture, 'mesh': self.flat,
+            'position': self.spots[k], 'opacity': OPACITY, 'lighting': True,
+            'color': (1.0, 1.0, 1.0), 'reflection': 'soft',
+            'reflection_scale': (0.12, 0.16, 0.22),
+            'affect_bg_dynamics': False,
+        })
+        return [node, (self.flat, 0, OPACITY)]
 
-    def _clear(self, ripple: dict) -> None:
-        for k, _ox, _oz in self._blocks(ripple):
-            self.nodes[k].mesh = self.flat
-        self.sim.live.remove(ripple)
+    def stop(self) -> None:
+        for layers in self.layers:
+            for node, _state in layers[1:]:
+                if node:
+                    node.delete()
+            del layers[1:]
+        super().stop()
 
-    def _launch(self, x: int, z: int) -> None:
+    def _launch(self, x: int, z: int, kind: int) -> None:
         now = bs.time()
-        hit = [r for r in self.sim.live
-               if abs(r['x'] - x) < 2 * SPAN and abs(r['z'] - z) < 2 * SPAN]
-        if any(now - r['start'] < 0.6 for r in hit):
+        live = self.sim.live
+        if any(r['x'] == x and r['z'] == z and r['kind'] >= kind
+               and now - r['start'] < 0.15 for r in live):
             return
-        for r in hit:
-            self._clear(r)
-        ripple = {'x': x, 'z': z, 'start': now, 'last': -1}
-        for k, ox, oz in self._blocks(ripple):
-            self.nodes[k].rotate = (0, 90 * quadrant(ox, oz)[1], 0)
-        self.sim.live.append(ripple)
+        if len(live) >= MAX_LIVE:
+            live.remove(min(live, key=lambda r: (r['kind'], r['start'])))
+        live.append({'x': x, 'z': z, 'start': now, 'kind': kind})
+
+    def _blend(self) -> None:
+        n = BLOCKS_SIDE
+        now = bs.time()
+        found: dict[int, list] = {}
+        for ripple in list(self.sim.live):
+            kind, x, z = ripple['kind'], ripple['x'], ripple['z']
+            span, frames = KINDS[kind][0], KINDS[kind][1]
+            f = int((now - ripple['start']) * FPS)
+            if f >= frames:
+                self.sim.live.remove(ripple)
+                continue
+            meshes, weights = self.frames[kind][f], self.weights[kind][f]
+            for j in range(max(0, z - span), min(n, z + span)):
+                for i in range(max(0, x - span), min(n, x + span)):
+                    a, b, turns = quadrant(i - x + 0.5, j - z + 0.5)
+                    at = b * span + a
+                    if meshes[at] is not self.flat:
+                        found.setdefault(j * n + i, []).append(
+                            (weights[at], meshes[at], turns))
+        for k in self.dirty | set(found):
+            self._show(k, found.get(k, []))
+        self.dirty = set(found)
+
+    def _show(self, k: int, parts: list) -> None:
+        parts.sort(key=lambda p: p[0], reverse=True)
+        parts = parts[:LAYERS]
+        parts = parts[:1] + [p for p in parts[1:] if p[0] > 0.012]
+        total = sum(p[0] for p in parts)
+        if len(parts) < 2:
+            wanted = [(parts[0][1], parts[0][2], OPACITY) if parts
+                      else (self.flat, 0, OPACITY)]
+        else:
+            wanted = [
+                (mesh, turns,
+                 round(1.0 - (1.0 - OPACITY) ** (weight / total), 2))
+                for weight, mesh, turns in parts]
+        layers = self.layers[k]
+        while len(layers) < len(wanted):
+            layers.append(self._layer(k))
+        while len(layers) > len(wanted):
+            layers.pop()[0].delete()
+        for layer, want in zip(layers, wanted):
+            node, have = layer
+            if have == want:
+                continue
+            if have[0] is not want[0]:
+                node.mesh = want[0]
+            if have[1] != want[1]:
+                node.rotate = (0, 90 * want[1], 0)
+            if have[2] != want[2]:
+                node.opacity = want[2]
+            layer[1] = want
+
+    def _bodies(self, dt: float) -> None:
+        sim = self.sim
+        now = bs.time()
+        level = self.floor + sim.rest
+        seen: dict[bs.Node, bool] = {}
+        fall: dict[bs.Node, float] = {}
+        travel: dict[bs.Node, tuple[float, float]] = {}
+        blasts: set[bs.Node] = set()
+        for node in bs.getnodes():
+            kind = node.getnodetype()
+            if kind not in ('spaz', 'prop', 'bomb', 'explosion'):
+                continue
+            x, y, z = node.position
+            gx, gz = (x - self.x0) / self.tile, (z - self.z0) / self.tile
+            if not (0 <= gx <= self.n and 0 <= gz <= self.n):
+                if kind in ('prop', 'bomb') and self.seen.get(node):
+                    node.gravity_scale = 1.0
+                continue
+            surface = self.floor + sim.height(gx, gz)
+            if kind == 'explosion':
+                blasts.add(node)
+                if node not in self.blasts and y - surface < 1.5:
+                    sim.drop(gx, gz, BIG_WAVE)
+                    self._splash(x, surface, z, 3.0)
+                continue
+            vx, vy, vz = node.velocity
+            speed = math.hypot(vx, vz)
+            sub = min(1.0, max(0.0, (surface - y) / 0.5 + 0.3))
+            wet = y < level + 0.15
+            seen[node] = wet
+            fall[node] = -vy
+            if wet:
+                drop = max(-vy, self.fall.get(node, 0.0))
+                gone, last = self.travel.get(node, (9.0, -9.0))
+                gone += speed * dt
+                if self.seen.get(node) is False and drop > 0.8:
+                    impact = drop + 0.25 * speed
+                    wave = (SMALL_WAVE if impact < 3.0 else
+                            MEDIUM_WAVE if impact < 6.0 else BIG_WAVE)
+                    sim.drop(gx, gz, wave)
+                    self._splash(x, level, z, min(3.0, impact / 2))
+                    gone, last = 0.0, now
+                elif speed > (0.6 if kind == 'spaz' else 1.2):
+                    fast = speed > 4.5
+                    if gone >= (1.1 if fast else 0.6) and now - last >= 0.18:
+                        sim.drop(gx, gz, SMALL_WAVE if fast else STEP_WAVE)
+                        gone, last = 0.0, now
+                travel[node] = (gone, last)
+            if kind == 'spaz':
+                if sub > 0.0:
+                    fx, fy, fz = -6 * vx, 18 * sub - 4 * vy, -6 * vz
+                    mag = math.sqrt(fx * fx + fy * fy + fz * fz)
+                    if mag > 0.1:
+                        node.handlemessage('impulse', x, y, z, 0, 0, 0,
+                                           mag * sub, 0, 0, 0, fx, fy, fz)
+            elif sub > 0.0:
+                node.gravity_scale = 1.0 - 1.7 * sub
+                k = max(0.0, 1.0 - 3.0 * sub * dt)
+                node.velocity = (vx * k, vy * k, vz * k)
+            elif self.seen.get(node) is not None:
+                node.gravity_scale = 1.0
+        self.seen, self.blasts = seen, blasts
+        self.fall, self.travel = fall, travel
 
     def tick(self) -> None:
         if _has_clients():
@@ -570,20 +715,10 @@ class RippleWater(Water):
         if self.frame % 2 == 0:
             self.cooldown -= 2.0 / FPS
             self._bodies(2.0 / FPS)
-        for x, z in self.sim.pending:
-            self._launch(x, z)
+        for x, z, kind in self.sim.pending:
+            self._launch(x, z, kind)
         self.sim.pending.clear()
-        now = bs.time()
-        for ripple in list(self.sim.live):
-            f = int((now - ripple['start']) * FPS)
-            if f >= FRAMES:
-                self._clear(ripple)
-                continue
-            if f == ripple['last']:
-                continue
-            ripple['last'] = f
-            for k, ox, oz in self._blocks(ripple):
-                self.nodes[k].mesh = self.frames[f][quadrant(ox, oz)[0]]
+        self._blend()
         spent = time.perf_counter() - started
         self.cost += (spent - self.cost) * (0.1 if self.cost else 1.0)
 
