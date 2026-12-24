@@ -598,5 +598,13 @@
         "mod_description": "For debugging purposes",
         "api_version": 9,
         "mod_filename_base": "viewer"
+    },
+    {
+        "mod_name": "Water: one plugin, all water. Local play only.",
+        "mod_fancy_name": "N/A",
+        "mod_version": "N/A",
+        "mod_description": "Adds the \"Water\" map and \"Water\" game, and lets you add water elsewhere.\nDev console:  import water\n  water.toggle()     water on/off in the current game\n  water.level(0.8)   set depth\n  water.splash()     big wave in the middle\n  water.res(32)      squares per side (16 = default); saved\n  water.load()       cost of the water per update",
+        "api_version": 9,
+        "mod_filename_base": "water"
     }
 ]
